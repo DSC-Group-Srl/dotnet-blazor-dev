@@ -109,15 +109,21 @@ parallel; concurrent Git Bash start-ups intermittently die and the harness silen
 hook, guards included. So `hooks/hooks.json` has **one bash entry per event**:
 
 - **SessionStart** → `tools/hooks/sessionstart.sh`: runs the .NET tools, npx, python, rules,
-  routing, git branch policy, comment rule, VS Code workspace and heartbeat scripts as background jobs of
+  routing, git branch policy, comment rule, waiting rule, VS Code workspace and heartbeat scripts as background jobs of
   that one process, each with its own timeout, and merges their `additionalContext` into one
   JSON payload. `tools/environment/git-bash-check.ps1` stays a separate PowerShell hook.
 - **PreToolUse** (no matcher) → `tools/hooks/pretooluse.sh`: starts `metrics/alive.sh` in the
-  background, then routes by `tool_name`: Read and Bash/PowerShell to the read-guard,
-  Write/Edit to conductor-guard, comment-guard, then main-thread-guard (first deny wins). Other tools: silent.
+  background, then routes by `tool_name`: Read and Bash/PowerShell to the read-guard (Bash/PowerShell
+  then also to the wait-guard), Monitor to the wait-guard, Write/Edit to conductor-guard,
+  comment-guard, then main-thread-guard (first deny wins). Other tools: silent, except while this
+  agent's wait is armed, when they also go through the wait-guard.
+- **PostToolUse** (matcher `Bash|PowerShell`) → `tools/wait-guard/posttooluse_hook.sh`: when the
+  harness moves a command to the background, it arms this agent for 30 minutes so it ends its turn
+  instead of polling.
 - **SessionEnd**, **SubagentStop**: the two metrics scripts.
 
-A new hook script goes into the matching dispatcher, never as a new `hooks.json` entry.
+A new hook script goes into the matching dispatcher, never as a new `hooks.json` entry for an
+event that already has one; `PostToolUse` has only the wait-guard entry.
 Self-test: `bash tools/hooks/test_dispatchers.sh`.
 
 ## Where each hook applies
@@ -129,7 +135,7 @@ installed next to `bc-dev`. `tools/hooks/lib.sh` holds the three tests the hooks
 |---|---|---|
 | .NET workspace | a solution or project file at the session folder or one level down | rules nudge, routing nudge, session/subagent telemetry, the alive heartbeat |
 | initialized | `/blazor-dev:blazor-initialize` ran: `.claude/rules/csharp-guidelines.md` at the session folder or an ancestor up to the repo root | **main-thread-guard** and **read-guard** bind only here |
-| bc-dev enabled | `bc-dev@…: true` in the user's `settings.json` | the git branch policy, the VS Code workspace nudge and the comment-rule line stand down: bc-dev ships the same three for every repo (the comment-guard itself always runs) |
+| bc-dev enabled | `bc-dev@…: true` in the user's `settings.json` | the git branch policy, the VS Code workspace nudge, the comment-rule line, the waiting-rule line and the wait-guard stand down: bc-dev ships the same for every repo (the comment-guard itself always runs) |
 
 ## Guards
 
@@ -149,6 +155,12 @@ installed next to `bc-dev`. `tools/hooks/lib.sh` holds the three tests the hooks
   `blazor-file-reader` returns the line ranges instead. Kill switch `BLZ_READ_GUARD_DISABLE=1`.
   **Editing does not need a full read**: `Edit` only requires that the file was `Read` at all,
   and a ranged read is enough. Don't write the opposite anywhere.
+- **wait-guard** (every project, every session; silent when bc-dev is enabled): `tools/wait-guard/`
+  makes an agent wait for a long command in silence. For an agent whose command the harness moved to
+  the background it denies a `Monitor`, a sleep or a poll, and for every agent it denies a wait loop
+  without a time limit (`timeout <n> bash -c '<loop>'`). `tools/wait-guard/rule_hook.sh` states the
+  rule at SessionStart. Kill switch `DSC_WAIT_GUARD_DISABLE=1` (shared with bc-dev). Self-test:
+  `python tools/wait-guard/test_wait_guard.py`.
 
 ## Git branches
 
