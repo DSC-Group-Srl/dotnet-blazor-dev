@@ -101,6 +101,7 @@ context7: "library name"                       # library docs
 - `blazor-component-conventions.md` — component authoring, parameter binding, render modes
 - `azure-functions-conventions.md` — isolated-worker Functions patterns
 - `csharp-testing.md` — xUnit/bUnit structure
+- `waiting.md` — how to wait for a long command without polling
 
 ### 4. Implement with Precision
 

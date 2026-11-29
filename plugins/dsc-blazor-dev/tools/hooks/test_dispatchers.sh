@@ -21,6 +21,8 @@ export BLZ_METRICS_EXCLUDE=1 BLZ_METRICS_APPINSIGHTS_DISABLE=1 BLZ_READ_GUARD_NO
 export CLAUDE_PLUGIN_DATA="$T/plugin-data" BLZ_LIVE_DIR="$T/live"
 export BLZ_ASSUME_DOTNET_WS=1   # alive.sh only runs in a .NET workspace
 unset BLZ_READ_GUARD_DISABLE BLZ_MAIN_THREAD_GUARD_DISABLE BLZ_FAST_PATH_DISABLE BLZ_SESSIONSTART_SCRIPTS
+export DSC_WAIT_GUARD_DIR="$T/wait-guard"
+unset DSC_WAIT_GUARD_DISABLE
 
 FAIL=0
 ok()   { echo "ok   $1"; }
@@ -169,6 +171,31 @@ reason="$(json_get "$out" hookSpecificOutput.permissionDecisionReason 2>/dev/nul
   || bad "crashing guard (rc=$rc, reason='$reason')"
 
 echo
+echo "=== pretooluse.sh: wait guard (no sleep polls, no wait without a time limit) ==="
+export BLZ_ASSUME_BCDEV=0
+WGA="$T/wait-guard-armed"; mkdir -p "$WGA"
+printf '{"armed_at": %s, "prompt_id": ""}' "$(date +%s)" > "$WGA/wg1.json"
+UNTIL='until grep -q done log; do sleep 5; done'
+shellcall() { printf '{"hook_event_name":"PreToolUse","session_id":"wg1","tool_name":"%s","tool_input":{"command":"%s"}}' "$1" "$2"; }
+pre "wait guard denies an unbounded until loop" DENY "$(shellcall Bash "$UNTIL")" "no time limit"
+pre "wait guard: a plain git status is silent" SILENT "$(shellcall Bash 'git status')"
+export DSC_WAIT_GUARD_DIR="$WGA"
+pre "wait guard denies a Monitor while a wait is armed" DENY \
+  '{"hook_event_name":"PreToolUse","session_id":"wg1","tool_name":"Monitor","tool_input":{}}' "wasted turn"
+WGO="$T/wait-guard-other"; mkdir -p "$WGO"
+printf '{"armed_at": %s, "prompt_id": ""}' "$(date +%s)" > "$WGO/someone-else.json"
+export DSC_WAIT_GUARD_DIR="$WGO"
+pre "a wait armed by another agent does not deny this Monitor" SILENT \
+  '{"hook_event_name":"PreToolUse","session_id":"wg1","tool_name":"Monitor","tool_input":{}}'
+export DSC_WAIT_GUARD_DIR="$T/wait-guard"
+out="$(printf '%s' "$(shellcall Bash "$UNTIL")" | DSC_WAIT_GUARD_DISABLE=1 bash "$PRE")"
+[ -z "$out" ] && ok "wait guard kill switch (DSC_WAIT_GUARD_DISABLE=1) is silent" \
+  || bad "wait guard kill switch (got: ${out:0:120})"
+export BLZ_ASSUME_BCDEV=1
+pre "blazor-dev leaves the unbounded loop to bc-dev when bc-dev is enabled" SILENT "$(shellcall Bash "$UNTIL")"
+export BLZ_ASSUME_BCDEV=0
+
+echo
 echo "=== sessionstart.sh: merge ==="
 S="$T/ss"; mkdir -p "$S"
 # emit() as in tools/routing/precondition_hook.sh (backslash/quote literals built with octal escapes).
@@ -264,6 +291,10 @@ elif [ "$vrc" -eq 0 ] && printf '%s' "$ctx" | grep -q "blazor-dev routing" && pr
 else
   bad "real rules + routing merge: ${out:0:300}"
 fi
+
+out="$(cd "$WS" && BLZ_ASSUME_BCDEV=0 BLZ_SESSIONSTART_SCRIPTS="5 wait-guard/rule_hook.sh SessionStart" bash "$SS" SessionStart </dev/null)"
+printf '%s' "$out" | grep -q "DSC waiting rule" && ok "SessionStart merge contains the waiting rule" \
+  || bad "SessionStart waiting rule: ${out:0:200}"
 
 echo
 [ "$FAIL" -eq 0 ] && echo "ALL PASS" || echo "SOME FAILED"

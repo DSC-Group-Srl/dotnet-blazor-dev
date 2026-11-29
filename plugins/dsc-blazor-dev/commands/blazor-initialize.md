@@ -28,6 +28,7 @@ cp "${CLAUDE_PLUGIN_ROOT}/rules-templates/"*.md .claude/rules/
 | `blazor-component-conventions.md` | `**/*.razor` | Component authoring, parameter binding, render modes |
 | `azure-functions-conventions.md` | `**/*Fn/**/*.cs` | Isolated-worker Azure Functions patterns |
 | `csharp-testing.md` | `**/*Tests*/**/*.cs` | xUnit/bUnit test structure |
+| `waiting.md` | always on | How to wait for a long command without polling |
 
 ### CLAUDE.md Generation
 
