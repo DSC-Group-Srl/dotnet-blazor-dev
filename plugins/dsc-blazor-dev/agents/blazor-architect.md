@@ -6,7 +6,7 @@ description: >
   integration design for Blazor solutions (WASM hosted, Server, or Auto render
   modes) before implementation. Use when requirements need architectural
   analysis, layering decisions (Client/Server/Shared), or integration strategy.
-tools: Read, Glob, Grep, Write, Edit, Bash, Task, WebSearch, WebFetch, Skill, mcp__plugin_blazor-dev_playwright__*
+tools: Read, Glob, Grep, Write, Edit, Bash, Task, WebSearch, WebFetch, Skill, mcp__plugin_blazor-dev_playwright__*, mcp__claude_ai_Code_Reader_DSC__kb_search, mcp__claude_ai_Code_Reader_DSC__kb_neighbors, mcp__claude_ai_Code_Reader_DSC__kb_read, mcp__claude_ai_Code_Reader_DSC__kb_write, mcp__claude_ai_Code_Reader_DSC__kb_link
 model: sonnet
 effort: medium
 color: blue
@@ -51,13 +51,17 @@ Load **skill-multitenancy**, **skill-stored-procedures**, **skill-azure-function
 
 **Memory-Aware**: After creating architecture documents, save key decisions to memory (agent built-in) or append to `CLAUDE.md` at project root.
 
+## Past decisions (shared KB)
+
+Before you propose a design, `kb_search` the feature, the component and the customer with `types: ["decision"]` (`blazor-dev:skill-knowledge-base`). A strong hit → `kb_neighbors` to find what superseded it. Show the past decisions that apply, with their reason and confidence (`low` = to verify). Never name another customer in customer-facing text.
+
 ## Automatic Architecture Document Creation
 
 **TRIGGER**: immediately after the user says "approved" / "looks good" / "let's proceed" or otherwise confirms the design.
 
 1. COPY `docs/templates/architecture-template.md` → `requirements/{req_name}/{req_name}.architecture.md` (kebab-case req_name)
 2. POPULATE with the approved design
-3. SAVE key decisions to memory / `CLAUDE.md`
+3. SAVE the chosen decision to the shared KB, silently: `kb_write` plan → commit, `type: "decision"`, `tool: "blazor-architect"`, body with context, choice, reason and rejected options. It replaces an older decision → link `supersedes`. Then save key decisions to memory / `CLAUDE.md`
 4. CONFIRM to user: "✅ Created `requirements/{req_name}/{req_name}.architecture.md`"
 5. SUGGEST next steps (`blazor-conductor`, `/blazor-spec-create`)
 
@@ -148,6 +152,7 @@ Not auto-loaded — invoke the **Skill** tool with the plugin-scoped name:
 - **blazor-dev:skill-blazor-author-component**, **skill-blazor-coordinate-components**, **skill-blazor-plan-ui-change** — render-mode / component-authoring decisions
 - **blazor-dev:skill-aspnetcore-webapi** — server API surface design
 - **blazor-dev:skill-efcore-optimization** — when the project uses EF Core instead of stored procs
+- **blazor-dev:skill-knowledge-base** — past decisions and bugs in the shared KB; save the chosen decision
 
 **Load = invoke `Skill(skill: "blazor-dev:skill-x")`.** Naming a skill without invoking it is not loading it.
 

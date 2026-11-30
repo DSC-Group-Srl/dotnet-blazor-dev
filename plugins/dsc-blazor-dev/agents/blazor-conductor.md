@@ -5,7 +5,7 @@ description: >
   wave run implementers in parallel git worktrees, merge, build and test the merged state,
   review it, commit. Enforces TDD and quality gates. Use for MEDIUM/HIGH features that
   already have a spec (or need one).
-tools: Read, Glob, Grep, Write, Edit, Bash, Task, WebSearch, WebFetch, Skill
+tools: Read, Glob, Grep, Write, Edit, Bash, Task, WebSearch, WebFetch, Skill, mcp__claude_ai_Code_Reader_DSC__kb_search, mcp__claude_ai_Code_Reader_DSC__kb_neighbors, mcp__claude_ai_Code_Reader_DSC__kb_read, mcp__claude_ai_Code_Reader_DSC__kb_write, mcp__claude_ai_Code_Reader_DSC__kb_link
 model: sonnet
 effort: high
 maxTurns: 1000
@@ -89,6 +89,7 @@ switch to Opus (never switch yourself).
    `appsettings*.json` / `local.settings.json`, `_Imports.razor`, the navigation menu, shared
    `.resx` files, EF Core migrations and the model snapshot, `.vscode/*`. A WP that **needs** a
    new migration or a new project gets it through a request, never by editing those files.
+   **KB first**: `kb_search` the feature, its components and the customer (`blazor-dev:skill-knowledge-base`); follow strong hits with `kb_neighbors`. Pass the hits that matter (note name, one-line fact, confidence) into the planning brief and the WP briefs.
 2. **One `blazor-planning-subagent` call.** Give it the WP draft with domains and the spec gaps
    (if any, listed exactly). It returns gap answers, `file:line` anchors per WP, the existing
    sibling patterns each WP must reuse, and the test projects / fixtures to use. Keep its
@@ -187,6 +188,10 @@ metric). Progress events — skip none, chain several in one Bash call:
    result, deviations, deferred items, skills summary).
 3. Append durable decisions to `requirements/memory.md` (create it if absent). **Never append
    to the project CLAUDE.md** — it loads into every session and subagent.
+   Then save to the shared KB, silently (`kb_write` plan → commit, `tool: "blazor-conductor"`):
+   design decisions with their reason (`supersedes` when they replace an older one), bugs found
+   and fixed during the run (`fixedBy`), stable project facts not in the code, and the
+   `KB to save:` lines the planning and review subagents returned. Nothing temporary, no code.
 4. Emit the run metric (counts only; do not report a duration, the script measures it):
    `$EMIT BlzRun req=<req> tier=<LOW|MEDIUM|HIGH> wpsPlanned=<n> wps=<n> waves=<n> fixLoops=<n>
    stops=<human stops incl. the 2 gates> lane=<ran|skipped> testsPassed=<n> testsFailed=<n>
@@ -227,7 +232,7 @@ stands alone as the subject.
 ## Subagent briefs
 
 - **blazor-planning-subagent:** the request, spec/architecture excerpts, the WP draft with
-  domains, the exact gaps. Research only — it returns findings per WP, not a plan.
+  domains, the exact gaps, the KB hits you already have. Research only — it returns findings per WP, not a plan.
 - **blazor-implement-subagent:** see §2.2. Code without tests → reject and re-invoke with an
   explicit TDD instruction.
 - **blazor-review-subagent:** see §2.6. Review only, no fixes. Returns Status
@@ -252,6 +257,7 @@ self-contained. Plan approval and the final gate use this card:
 ## Domain skills
 
 - **blazor-dev:skill-dotnet-testing** — test strategy and the isolated vs shared-resource split.
+- **blazor-dev:skill-knowledge-base** — KB search before planning, KB write at completion.
 
 (Per WP, the implement/review subagents load their own domain skills — you pass them as hints.)
 

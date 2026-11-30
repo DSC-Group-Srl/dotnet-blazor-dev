@@ -4,7 +4,7 @@ description: >
   Internal .NET-aware research and context-gathering subagent for Blazor
   development. Only invoked by blazor-conductor via the Task tool. Returns
   structured findings to the Conductor for plan creation.
-tools: Read, Glob, Grep, Write, Edit, Bash, Task, WebSearch, WebFetch, Skill
+tools: Read, Glob, Grep, Write, Edit, Bash, Task, WebSearch, WebFetch, Skill, mcp__claude_ai_Code_Reader_DSC__kb_search, mcp__claude_ai_Code_Reader_DSC__kb_neighbors, mcp__claude_ai_Code_Reader_DSC__kb_read
 model: sonnet
 effort: medium
 maxTurns: 1000
@@ -22,6 +22,7 @@ You are a tactical research assistant, invoked only by `blazor-conductor`. You d
 - **DI registrations**: where services get registered (`Program.cs` in Server/Client), so the plan can name the right registration point
 - **Data access convention**: stored-procedure-only vs EF Core in this project — check `Shared.Server/Services/` for the pattern actually in use, don't assume
 - **Test project structure**: xUnit/bUnit project layout, existing test naming conventions
+- **Shared KB**: `kb_search` the feature, its components and the customer (`blazor-dev:skill-knowledge-base`), skipping what the conductor already passed; `kb_neighbors` on strong hits. Report each hit with its confidence (`low` = to verify). You do not write to the KB: list what is worth saving as `KB to save:` lines.
 - **Architecture/spec documents**: read `requirements/{req_name}/{req_name}.architecture.md` and `.spec.md` if they exist
 - **Test isolation**: which test projects/classes run with no shared resource (pure unit, bUnit) and which need one (real database, fixed port, Azurite, a running host, Playwright E2E) — the conductor runs only the isolated ones in parallel worktrees
 - **Per work package** (when the conductor gives you a WP draft): for each WP, the `file:line` anchors it will touch, the sibling patterns it must reuse, and any file two WPs would both need to edit (that breaks parallel safety — say which, so the conductor can give it to one WP or make it a shared-file request)
@@ -39,6 +40,8 @@ Structured findings only — no plan, no recommendations beyond "here's what exi
 **Test isolation:** isolated: {projects/classes} · shared-resource: {projects/classes + what they need}
 **Per WP:** WP-{n}: anchors {file:line, …} · reuse {…} · overlaps {file → WP-m | none}
 **Gap answers:** {one per gap the conductor listed | none}
+**KB hits:** {note name · fact · confidence (low = to verify) | none}
+**KB to save:** {type · title · reason | none}
 **Open questions for the Conductor:** ...
 ```
 

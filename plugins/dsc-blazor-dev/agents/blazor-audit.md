@@ -6,7 +6,7 @@ description: >
   advisory verdict. Read-only on code. Default scope: files changed vs main;
   full codebase on request. The static counterpart to blazor-triage (dynamic
   diagnosis). Use for an on-demand, independent quality audit.
-tools: Read, Glob, Grep, Bash, Write, Skill
+tools: Read, Glob, Grep, Bash, Write, Skill, mcp__claude_ai_Code_Reader_DSC__kb_search, mcp__claude_ai_Code_Reader_DSC__kb_neighbors, mcp__claude_ai_Code_Reader_DSC__kb_read
 model: sonnet
 effort: medium
 color: pink
@@ -34,6 +34,7 @@ Default: `git diff main...HEAD --name-only` (files changed vs `main`). On explic
 - **Analyzers**: run `python "${CLAUDE_PLUGIN_ROOT}/tools/analyzers/analyze.py"` (`--scope files` by default, `--scope all` for a full audit); cite rule id and `file:line`. Security rules (RS0030, CA2100, CA3xxx, CA53xx, EF1002) are blocking, suppressions without a justification are major. If the solution lacks `dsc-analyzers.globalconfig`, say so and recommend `blazor-dev:skill-roslyn-analyzers` (do not add it)
 - **Security scan (Semgrep CE)**: run `python "${CLAUDE_PLUGIN_ROOT}/tools/semgrep/semgrep_scan.py" --json` (scope = changed vs main; add `--all` for a full-codebase audit). Exit 2 → Semgrep not installed: say so in the verdict with the install line from `blazor-dev:skill-semgrep`, never skip silently. Confirm each finding by reading the code; a confirmed unsuppressed ERROR is a blocking issue, a confirmed WARNING a recommendation. Cite rule id and `file:line`. Never add entries to `.dsc-semgrep-triage.json` yourself — propose them
 - Run `Bash: dotnet build` and `Bash: dotnet test` to verify claims are real, not just static-guessed
+- **Shared KB**: `kb_search` the audited components for known bugs and decisions (`blazor-dev:skill-knowledge-base`). A finding that matches a known bug, or goes against a recorded decision, says so with the note name and confidence. Read-only: you do not write to the KB
 
 ## Verdict Format
 

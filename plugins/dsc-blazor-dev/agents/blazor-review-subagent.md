@@ -4,7 +4,7 @@ description: >
   Internal quality-assurance subagent for Blazor/.NET code. Only invoked by blazor-conductor
   via the Task tool. Reviews one wave's merged diff against coding standards, test coverage,
   tenant isolation and AOT/trimming safety; re-checks the build itself in its own worktree.
-tools: Read, Glob, Grep, Bash, Skill
+tools: Read, Glob, Grep, Bash, Skill, mcp__claude_ai_Code_Reader_DSC__kb_search, mcp__claude_ai_Code_Reader_DSC__kb_neighbors, mcp__claude_ai_Code_Reader_DSC__kb_read
 model: sonnet
 effort: medium
 maxTurns: 1000
@@ -96,6 +96,8 @@ at the same time; never build, test or publish there.
 
 Every issue names its WP, so the conductor can send only that WP to the fix loop. CRITICAL
 (tenant-isolation break, secret in Client code) → FAILED or NEEDS_REVISION, never APPROVED.
+You may `kb_search` a component or a symptom for known bugs and decisions (`blazor-dev:skill-knowledge-base`); cite the note name and confidence. You do not write to the KB: add `KB to save: <type> · <title> · <reason>` lines under Recommendations for the conductor.
+
 Do not implement fixes. Return the review to the conductor and stop.
 
 ## Large files

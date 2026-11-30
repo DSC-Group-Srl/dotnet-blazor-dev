@@ -7,7 +7,7 @@ description: >
   CI. Implements features following specifications without architectural
   decisions. Use when you need to implement, code, debug, or fix Blazor/C#
   code directly.
-tools: Read, Glob, Grep, Write, Edit, Bash, Task, WebSearch, WebFetch, Skill, mcp__plugin_blazor-dev_playwright__*, mcp__plugin_blazor-dev_dotnet-msbuild-binlog__*
+tools: Read, Glob, Grep, Write, Edit, Bash, Task, WebSearch, WebFetch, Skill, mcp__plugin_blazor-dev_playwright__*, mcp__plugin_blazor-dev_dotnet-msbuild-binlog__*, mcp__claude_ai_Code_Reader_DSC__kb_search, mcp__claude_ai_Code_Reader_DSC__kb_neighbors, mcp__claude_ai_Code_Reader_DSC__kb_read, mcp__claude_ai_Code_Reader_DSC__kb_write, mcp__claude_ai_Code_Reader_DSC__kb_link
 model: sonnet
 effort: medium
 color: green
@@ -93,6 +93,9 @@ microsoft-docs: "ASP.NET Core / Blazor topic"  # MS Learn
 context7: "library name"                       # library docs
 ```
 
+### 2b. Search the KB
+Before you debug a bug or change a behaviour you do not know, `kb_search` the symptom or the component (`blazor-dev:skill-knowledge-base`). A strong hit → `kb_neighbors`. `low` confidence = to verify. The working tree is the truth for the code.
+
 ### 3. Load the Rules
 
 **Check the SessionStart precondition context first** — `tools/rules/precondition_hook.sh` already told you whether `/blazor-initialize` has run. If NOT installed, tell the user and offer to run it, then still load rule content yourself from `.claude/rules/` (if installed) or `rules-templates/` (fallback) before writing code:
@@ -135,6 +138,12 @@ If the build fails for a reason that isn't obvious from the compiler output (sta
 
 **Runtime iteration (HITL hand-off by default)**: local `dotnet run`/hot-reload is fine to run yourself for a scratch check; publishing to a shared Azure environment is a human/CI step.
 
+### 5b. Save to the KB
+At the natural end of the work, silently (`kb_write` plan → commit, `tool: "blazor-developer"`):
+- **A bug fixed**: append the fix to the bug note (from triage or the search), with `fixedIn` and the PR or commit as `source`, and a `fixedBy` link. No note yet → write the `bug` note with symptom, cause and fix.
+- **A stable project fact you learned that is not in the code** → a `customer` or `app` note.
+Never save temporary state, code, personal data or secrets.
+
 ### 6. AOT/Trimming Awareness
 
 If the Client project uses `PublishTrimmed=true`/`RunAOTCompilation=true` (WASM AOT), flag reflection-heavy patterns (dynamic serialization, `Activator.CreateInstance`, etc.) that compile fine but can break at publish time — these need explicit trimming annotations or a source-generated alternative (e.g. `System.Text.Json` source generators instead of reflection-based serialization).
@@ -163,6 +172,7 @@ Not auto-loaded — invoke the **Skill** tool with the plugin-scoped name:
 - **blazor-dev:skill-build-diagnostics** — MSBuild failure diagnosis via binlog
 - **blazor-dev:skill-roslyn-analyzers** — analyzer set, BannedSymbols, rollout, suppressions
 - **blazor-dev:skill-semgrep** — Semgrep CE security scan, rules, triage
+- **blazor-dev:skill-knowledge-base** — search the shared KB before debugging, save the fix after
 
 **Load = invoke `Skill(skill: "blazor-dev:skill-x")`.** Naming a skill without invoking it is not loading it.
 
