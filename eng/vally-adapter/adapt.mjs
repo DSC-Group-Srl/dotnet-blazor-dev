@@ -16,9 +16,10 @@
  *      than differencing two independently-graded absolute scores. This drives
  *      the PR gate/comment: a skill passes only on a credible *net win* (more
  *      wins than losses by an exact one-sided sign test at 5%) over at least
- *      MIN_CREDIBLE_STIMULI distinct stimulus votes. Repeated runs measure
- *      within-stimulus reliability and do not increase that sample. Below the
- *      floor the verdict is reported as underpowered rather than as a failure.
+ *      MIN_CREDIBLE_STIMULI preference-eligible distinct stimulus votes.
+ *      Explicit dormancy stimuli remain activation-contract and diagnostic
+ *      evidence but do not enter preference inference. Repeated runs measure
+ *      within-stimulus reliability and do not increase that sample.
  *   4. Emit a per-skill results.json that is a SUPERSET carrying BOTH:
  *        - the compare-based preference verdict (for gating + PR comment), and
  *        - absolute per-role dashboard fields (baseline / skilledIsolated /
@@ -32,7 +33,7 @@
  *     [--vally "<cmd>"] [--judge-model <model>] [--model <model>]
  */
 
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, readdirSync } from "node:fs";
 import { join, resolve, dirname, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -82,6 +83,19 @@ const { values: opts } = parseArgs({
     // results.json, including an explicit invalid verdict if a variant or compare
     // result is missing.
     "expected-evals": { type: "string" },
+    "replay-activation-contract": { type: "string" },
+    // Optional JSON manifest from eng/evaluation-tools/runtime-identity.mjs
+    // (toolchain versions + per-model tool-schema identity). Recorded on every
+    // verdict as executionContext; absent => toolchain/toolSchemas are null.
+    "execution-context": { type: "string" },
+    // Directories searched for Vally native session logs (metadata.json +
+    // events.jsonl). The experiment dir is always searched; repeat to add
+    // executor-retry output roots.
+    "session-log-root": { type: "string", multiple: true },
+    // Requested reasoning effort / context tier, recorded as the intended
+    // configuration next to what the runtime actually reported.
+    "reasoning-effort": { type: "string" },
+    "context-tier": { type: "string" },
     help: { type: "boolean", default: false },
   },
   strict: true,
@@ -111,6 +125,14 @@ Options:
                             onto each verdict as verdict.overfittingResult.
   --expected-evals <file>   Optional newline-delimited or JSON-array manifest of
                             eval files that must each produce an explicit verdict.
+  --replay-activation-contract <file>
+                            Replay only: saved eval-file/scenario activation expectations.
+  --execution-context <file> Optional runtime-identity manifest (toolchain and
+                            tool-schema identity) recorded on every verdict.
+  --session-log-root <dir>  Extra directory to search for native session logs
+                            (repeatable; the experiment dir is always searched).
+  --reasoning-effort <e>    Requested reasoning effort, recorded on every verdict.
+  --context-tier <tier>     Requested context tier, recorded on every verdict.
   --help                    Show this help`);
   process.exit(opts.help ? 0 : 1);
 }
@@ -192,6 +214,41 @@ function loadExpectedEvalFiles(file) {
   return [...new Set(values.map(normalizeEvalFile).filter(Boolean))].sort();
 }
 
+function loadReplayActivationContracts(file) {
+  if (!file) return null;
+  const contracts = JSON.parse(readFileSync(resolve(file), "utf-8"));
+  if (!contracts || Array.isArray(contracts) || typeof contracts !== "object") {
+    throw new Error("Replay activation contracts must be keyed by eval file");
+  }
+  for (const [evalFile, scenarios] of Object.entries(contracts)) {
+    if (!evalFile || !scenarios || Array.isArray(scenarios) || typeof scenarios !== "object"
+      || Object.keys(scenarios).length === 0
+      || Object.entries(scenarios).some(([name, expected]) =>
+        !name || typeof expected !== "boolean")) {
+      throw new Error(`Invalid replay activation contract for ${evalFile}`);
+    }
+  }
+  return contracts;
+}
+
+function replayNonActivationStimuli(contracts, evalFile) {
+  return new Set(Object.entries(contracts[evalFile])
+    .filter(([, expected]) => !expected).map(([name]) => name));
+}
+
+function assertReplayStimulusCoverage(contracts, evalFile, baseline, skilled, report, nonActivation) {
+  const expectedNames = Object.keys(contracts[evalFile]).sort();
+  const observedNames = [...new Set([
+    ...baseline.map(stimulusOf), ...skilled.map(stimulusOf),
+    ...(report.stimuli ?? []).map((stimulus) => stimulus.stimulusName),
+    ...nonActivation,
+  ])].sort();
+  if (expectedNames.length !== observedNames.length
+    || expectedNames.some((name, index) => name !== observedNames[index])) {
+    throw new Error(`Replay stimulus coverage differs from saved contract for ${evalFile}`);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // JSONL loading + provenance
 // ---------------------------------------------------------------------------
@@ -233,23 +290,23 @@ function evalIdentity(evalFile) {
   return { skill, plugin, skillPath: `plugins/${plugin}/skills/${skill}` };
 }
 
-// Read the set of stimulus names annotated `expect_activation: false` from an
-// eval spec. Vally itself ignores this field (its loader validates known keys
-// by type but tolerates extras); the adapter uses it so a scenario where the
-// skill is *expected to stay dormant* isn't flagged on the dashboard as a
-// missing activation. This is a deliberately small, block-scalar-aware YAML
-// scan rather than a full parser so the adapter keeps its zero-dependency
-// contract (no `yaml` module is guaranteed on CI runners). If the file can't be
-// read, the set is empty and every scenario defaults to expect-activation —
-// matching the historical behavior.
+// Read the set of stimulus names whose `tags.expect_activation` value is
+// "false". Repository metadata lives in tags so Vally validates and preserves
+// it without requiring a custom schema extension. This is a deliberately small,
+// block-scalar-aware YAML scan rather than a full parser so the adapter keeps
+// its zero-dependency contract (no `yaml` module is guaranteed on CI runners).
+// Reading the spec is required because silently defaulting to expected
+// activation can remove an explicit dormancy contract from the pass gate.
 function readNonActivationStimuli(evalFile, repoRoot) {
   const path = resolve(repoRoot ?? ".", evalFile);
-  if (!existsSync(path)) return new Set();
   let text;
   try {
     text = readFileSync(path, "utf-8");
-  } catch {
-    return new Set();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const readError = new Error(`cannot read eval spec ${evalFile} at ${path}: ${detail}`);
+    readError.code = "eval_spec_unreadable";
+    throw readError;
   }
   const lines = text.split(/\r?\n/);
   const indentOf = (l) => l.length - l.trimStart().length;
@@ -260,8 +317,69 @@ function readNonActivationStimuli(evalFile, repoRoot) {
     }
     return t;
   };
-  const isFalsey = (v) => /^(false|no|off)\b/i.test(v.trim());
+  const isFalsey = (v) => {
+    const withoutComment = v.trim().replace(/\s+#.*$/, "");
+    return /^(?:false|no|off)$/i.test(unquote(withoutComment));
+  };
+  const stripYamlComment = (value) => {
+    let quote = null;
+    let escaped = false;
+    for (let index = 0; index < value.length; index++) {
+      const char = value[index];
+      if (quote === '"') {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === quote) quote = null;
+      } else if (quote === "'") {
+        if (char === "'" && value[index + 1] === "'") index++;
+        else if (char === quote) quote = null;
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === "#" && (index === 0 || /\s/.test(value[index - 1]))) {
+        return value.slice(0, index).trimEnd();
+      }
+    }
+    return value;
+  };
   const result = new Set();
+
+  const flowMappingEntries = (value) => {
+    const match = /^\{(.*)\}\s*(?:#.*)?$/.exec(value.trim());
+    if (!match) return null;
+
+    const entries = [];
+    let start = 0;
+    let quote = null;
+    let escaped = false;
+    let depth = 0;
+    const content = match[1];
+    for (let index = 0; index < content.length; index++) {
+      const char = content[index];
+      if (quote === '"') {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === quote) quote = null;
+        continue;
+      }
+      if (quote === "'") {
+        if (char === "'" && content[index + 1] === "'") index++;
+        else if (char === quote) quote = null;
+        continue;
+      }
+      if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === "{" || char === "[") {
+        depth++;
+      } else if (char === "}" || char === "]") {
+        depth--;
+      } else if (char === "," && depth === 0) {
+        entries.push(content.slice(start, index));
+        start = index + 1;
+      }
+    }
+    entries.push(content.slice(start));
+    return entries;
+  };
 
   // Advance to the line after the top-level `stimuli:` key.
   let i = 0;
@@ -274,6 +392,8 @@ function readNonActivationStimuli(evalFile, repoRoot) {
 
   let itemDashIndent = null; // indent of each stimulus item's leading dash
   let keyIndent = null; // column where an item's mapping keys begin
+  let tagsIndent = null;
+  let inTagsBlock = false;
   let curName = null;
   let curNonActivation = false;
   const flush = () => {
@@ -283,7 +403,34 @@ function readNonActivationStimuli(evalFile, repoRoot) {
   };
   const applyKey = (key, val) => {
     if (key === "name" && curName === null) curName = unquote(val);
+    // Legacy direct metadata remains readable for old stored evals.
     else if (key === "expect_activation") curNonActivation = isFalsey(val);
+  };
+  const applyTagKey = (key, val) => {
+    if (key === "expect_activation") curNonActivation = isFalsey(val);
+  };
+  const applyTags = (value) => {
+    const entries = flowMappingEntries(value);
+    if (!entries) return false;
+    for (const entry of entries) {
+      const kv = /^\s*([A-Za-z0-9_]+):\s?(.*?)\s*$/.exec(entry);
+      if (kv) applyTagKey(kv[1], kv[2]);
+    }
+    return true;
+  };
+  const applyTagsValue = (value) => {
+    if (!value.trimStart().startsWith("{")) return applyTags(value);
+
+    let completeValue = stripYamlComment(value);
+    while (!applyTags(completeValue)) {
+      const nextLine = lines[i + 1];
+      if (nextLine === undefined || indentOf(nextLine) <= keyIndent) {
+        throw new Error(`cannot parse tags flow mapping in eval spec ${evalFile}`);
+      }
+      i++;
+      completeValue += ` ${stripYamlComment(nextLine.trim())}`;
+    }
+    return true;
   };
   // Skip a block scalar's body: every following line that is blank or indented
   // deeper than the owning key, so prompt text can't be misread as keys.
@@ -298,23 +445,37 @@ function readNonActivationStimuli(evalFile, repoRoot) {
     const line = lines[i];
     if (line.trim() === "" || /^\s*#/.test(line)) continue;
     const ind = indentOf(line);
-    if (ind === 0) {
-      flush();
-      break;
-    }
-
     const dash = /^(\s*)-\s+(\S.*)$/.exec(line);
     if (dash && (itemDashIndent === null || ind === itemDashIndent)) {
       flush();
       itemDashIndent = ind;
       const rest = dash[2];
       keyIndent = line.length - rest.length;
-      const kv = /^([A-Za-z0-9_]+):\s?(.*)$/.exec(rest);
-      if (kv) {
-        applyKey(kv[1], kv[2]);
-        skipBlockScalar(kv[2]);
+      tagsIndent = null;
+      inTagsBlock = false;
+      const flowEntries = flowMappingEntries(rest);
+      if (flowEntries) {
+        for (const entry of flowEntries) {
+          const kv = /^\s*([A-Za-z0-9_]+):\s?(.*?)\s*$/.exec(entry);
+          if (kv?.[1] === "tags") applyTagsValue(kv[2]);
+          else if (kv) applyKey(kv[1], kv[2]);
+        }
+      } else {
+        const kv = /^([A-Za-z0-9_]+):\s?(.*)$/.exec(rest);
+        if (kv) {
+          if (kv[1] === "tags") {
+            inTagsBlock = !applyTagsValue(kv[2]);
+          } else {
+            applyKey(kv[1], kv[2]);
+          }
+          skipBlockScalar(kv[2]);
+        }
       }
       continue;
+    }
+    if (ind === 0) {
+      flush();
+      break;
     }
 
     // Only mapping keys at the item's key column belong to the stimulus itself;
@@ -322,8 +483,16 @@ function readNonActivationStimuli(evalFile, repoRoot) {
     if (keyIndent !== null && ind === keyIndent) {
       const kv = /^([A-Za-z0-9_]+):\s?(.*)$/.exec(line.slice(keyIndent));
       if (kv) {
-        applyKey(kv[1], kv[2]);
+        inTagsBlock = kv[1] === "tags" && !applyTagsValue(kv[2]);
+        tagsIndent = null;
+        if (kv[1] !== "tags") applyKey(kv[1], kv[2]);
         skipBlockScalar(kv[2]);
+      }
+    } else if (inTagsBlock && keyIndent !== null && ind > keyIndent) {
+      tagsIndent ??= ind;
+      if (ind === tagsIndent) {
+        const kv = /^([A-Za-z0-9_]+):\s?(.*)$/.exec(line.slice(tagsIndent));
+        if (kv) applyTagKey(kv[1], kv[2]);
       }
     }
   }
@@ -370,13 +539,316 @@ function mean(nums) {
   return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
 }
 
+function skillNameFromActivationEvent(event) {
+  if (
+    event?.type !== "skill_activation"
+    && event?.type !== "skill.invoked"
+    && event?.type !== "skill.loaded"
+    && event?.type !== "skill.activated"
+  ) {
+    return null;
+  }
+  return event?.data?.name ?? event?.data?.skillName ?? null;
+}
+
+function targetActivationCount(record, targetSkillName = null) {
+  if (!targetSkillName) {
+    return record.trajectory?.metrics?.skillActivationCount ?? 0;
+  }
+
+  const target = targetSkillName.toLowerCase();
+  return (record.trajectory?.events ?? []).filter((event) =>
+    skillNameFromActivationEvent(event)?.toLowerCase() === target
+  ).length;
+}
+
+function continuedAfterSkillActivation(record, targetSkillName = null) {
+  const events = record.trajectory?.events;
+  if (!Array.isArray(events) || events.length === 0) return null;
+
+  let activated = false;
+  for (const event of events) {
+    const activatedSkill = skillNameFromActivationEvent(event);
+    if (
+      activatedSkill
+      && (!targetSkillName || activatedSkill.toLowerCase() === targetSkillName.toLowerCase())
+    ) {
+      activated = true;
+      continue;
+    }
+    if (
+      activated
+      && (event?.type === "tool_call" || event?.type === "tool.execution_start")
+    ) {
+      const toolName = event?.data?.toolName ?? event?.data?.name;
+      if (toolName && toolName !== "skill") return true;
+    }
+  }
+
+  return activated ? false : null;
+}
+
+// First non-skill tool the agent called after the target skill was activated,
+// or null when the trajectory has no ordered events or no such call.
+function firstToolAfterSkillActivation(record, targetSkillName = null) {
+  const events = record.trajectory?.events;
+  if (!Array.isArray(events)) return null;
+  let activated = false;
+  for (const event of events) {
+    const activatedSkill = skillNameFromActivationEvent(event);
+    if (
+      activatedSkill
+      && (!targetSkillName || activatedSkill.toLowerCase() === targetSkillName.toLowerCase())
+    ) {
+      activated = true;
+      continue;
+    }
+    if (activated && (event?.type === "tool_call" || event?.type === "tool.execution_start")) {
+      const toolName = event?.data?.toolName ?? event?.data?.name;
+      if (toolName && toolName !== "skill") return toolName;
+    }
+  }
+  return null;
+}
+
+/**
+ * Classify one run relative to the target skill:
+ *   - "not_activated": the target skill never loaded.
+ *   - "continued": a non-skill tool ran after activation.
+ *   - "activation_only": the run completed with no work after loading a skill.
+ *   - "unclassified": activated, but the evidence cannot separate the two.
+ */
+function postActivationOutcome(record, targetSkillName = null) {
+  const activationCount = targetActivationCount(record, targetSkillName);
+  if (activationCount <= 0) return "not_activated";
+
+  const completed = record.trajectory?.endReason === "completed";
+  const orderedContinuation = continuedAfterSkillActivation(record, targetSkillName);
+  if (orderedContinuation === true) return "continued";
+  if (orderedContinuation === false && completed) return "activation_only";
+
+  const metrics = record.trajectory?.metrics;
+  const toolCallCount = metrics?.toolCallCount;
+  const skillToolCallCount = metrics?.toolCallBreakdown?.skill ?? activationCount;
+  if (!Number.isFinite(toolCallCount) || !Number.isFinite(skillToolCallCount)) {
+    return "unclassified";
+  }
+  if (
+    orderedContinuation === null
+    && toolCallCount === skillToolCallCount
+    && toolCallCount > 0
+    && completed
+  ) {
+    return "activation_only";
+  }
+  return "unclassified";
+}
+
+function postActivationFromRecords(records, targetSkillName = null) {
+  const summary = {
+    activatedRuns: 0,
+    continuedRuns: 0,
+    activationOnlyCompletions: 0,
+    failedActivationOnlyCompletions: 0,
+    unclassifiedRuns: 0,
+    firstPostActivationTools: {},
+  };
+
+  for (const record of records ?? []) {
+    const outcome = postActivationOutcome(record, targetSkillName);
+    if (outcome === "not_activated") continue;
+
+    summary.activatedRuns += 1;
+    if (outcome === "continued") {
+      summary.continuedRuns += 1;
+      const firstTool = firstToolAfterSkillActivation(record, targetSkillName);
+      if (firstTool) {
+        summary.firstPostActivationTools[firstTool] =
+          (summary.firstPostActivationTools[firstTool] ?? 0) + 1;
+      }
+    } else if (outcome === "activation_only") {
+      summary.activationOnlyCompletions += 1;
+      if (record.gradeResult?.passed === false) {
+        summary.failedActivationOnlyCompletions += 1;
+      }
+    } else {
+      summary.unclassifiedRuns += 1;
+    }
+  }
+
+  return summary.activatedRuns > 0 ? summary : null;
+}
+
+// Tool names that write workspace files. Mirrors the file-mutation list in
+// eng/skill-validator/src/Evaluate/AgentRunner.cs so both lanes agree on what
+// counts as an edit.
+const FILE_MUTATION_TOOLS = new Set([
+  "edit",
+  "create",
+  "delete",
+  "remove",
+  "rename",
+  "move",
+  "write",
+  "write_file",
+  "append",
+  "append_file",
+  "apply_patch",
+]);
+
+function recordToolNames(record) {
+  const breakdown = record.trajectory?.metrics?.toolCallBreakdown;
+  if (breakdown && typeof breakdown === "object") {
+    return Object.entries(breakdown)
+      .filter(([, count]) => Number(count) > 0)
+      .map(([name]) => name);
+  }
+  return [
+    ...new Set(
+      (record.trajectory?.events ?? [])
+        .filter((event) => event?.type === "tool_call" || event?.type === "tool.execution_start")
+        .map((event) => event?.data?.toolName ?? event?.data?.name)
+        .filter(Boolean),
+    ),
+  ];
+}
+
+/**
+ * Infer what kind of work a stimulus demands from its skill-free baseline runs.
+ * An answer drawn from skill content is a legitimate outcome for advisory
+ * prompts, but a stop after loading a skill is a continuation failure when the
+ * task requires editing the workspace. The baseline arm has no skill, so its
+ * tool use is an unbiased reference for what the prompt needs.
+ *   - "implementation": at least half of the baseline runs edited files.
+ *   - "inspection": otherwise, at least half used non-skill tools.
+ *   - "answer": the baseline mostly answered without tools.
+ *   - "unknown": no baseline runs to infer from.
+ * Shell-only writes are not detected, so this undercounts implementation.
+ */
+function stimulusWorkKind(baselineRecords) {
+  const records = baselineRecords ?? [];
+  const baselineRuns = records.length;
+  let baselineWriteRuns = 0;
+  let baselineToolRuns = 0;
+  for (const record of records) {
+    const tools = recordToolNames(record);
+    if (tools.some((tool) => FILE_MUTATION_TOOLS.has(tool))) baselineWriteRuns += 1;
+    if (tools.some((tool) => tool !== "skill")) baselineToolRuns += 1;
+  }
+  const kind = baselineRuns === 0
+    ? "unknown"
+    : baselineWriteRuns * 2 >= baselineRuns
+      ? "implementation"
+      : baselineToolRuns * 2 >= baselineRuns
+        ? "inspection"
+        : "answer";
+  return {
+    kind,
+    source: "baseline_tool_use",
+    baselineRuns,
+    baselineWriteRuns,
+    baselineToolRuns,
+  };
+}
+
+/**
+ * Ungraded executor errors count as tool failures. For a failed grade
+ * (gradeResult.passed === false), the first matching class wins:
+ *   - routing: target activation disagreed with the scenario's expectation.
+ *   - tool: the runtime reported errors, or the trajectory did not complete
+ *     (timeout or simulation cap).
+ *   - continuation: the run completed after only loading the target skill.
+ *   - contentQuality: routing and execution were sound, yet the work failed.
+ *   - unclassified: activated, but the trajectory cannot show what followed.
+ */
+function failureClassesFromRecords(records, targetSkillName = null, expectActivation = true) {
+  const classes = {
+    failedRuns: 0,
+    routing: 0,
+    tool: 0,
+    continuation: 0,
+    contentQuality: 0,
+    unclassified: 0,
+  };
+  for (const record of records ?? []) {
+    if (record.status === "error" && record.gradeResult?.passed == null) {
+      classes.failedRuns += 1;
+      classes.tool += 1;
+      continue;
+    }
+    if (record.gradeResult?.passed !== false) continue;
+    classes.failedRuns += 1;
+    const outcome = postActivationOutcome(record, targetSkillName);
+    const activated = outcome !== "not_activated";
+    const endReason = record.trajectory?.endReason;
+    const errorCount = record.trajectory?.metrics?.errorCount ?? 0;
+    if (activated !== expectActivation) {
+      classes.routing += 1;
+    } else if (errorCount > 0 || (endReason && endReason !== "completed")) {
+      classes.tool += 1;
+    } else if (outcome === "activation_only") {
+      classes.continuation += 1;
+    } else if (outcome === "continued" || outcome === "not_activated") {
+      classes.contentQuality += 1;
+    } else {
+      classes.unclassified += 1;
+    }
+  }
+  return classes;
+}
+
+// Failure classes are attributed only for skill targets: agent targets do not
+// route through skill activation, so routing/continuation would be meaningless.
+function activationDiagnostics(role, records, targetSkillName, expectActivation, workKind, classifyFailures = true) {
+  const postActivation = role?.postActivation ?? null;
+  const diagnostics = {
+    activated: Boolean(role?.activated),
+    ...(postActivation ?? {}),
+  };
+  if (classifyFailures) {
+    diagnostics.failureClasses = failureClassesFromRecords(records, targetSkillName, expectActivation);
+  }
+  if (postActivation && classifyFailures) {
+    diagnostics.implementationActivationOnlyFailures = workKind?.kind === "implementation"
+      ? diagnostics.failureClasses.continuation
+      : 0;
+  } else if (postActivation) {
+    diagnostics.implementationActivationOnlyFailures = 0;
+  }
+  return diagnostics;
+}
+
+function sumFailureClasses(scenarios, field) {
+  const total = {
+    failedRuns: 0,
+    routing: 0,
+    tool: 0,
+    continuation: 0,
+    contentQuality: 0,
+    unclassified: 0,
+    implementationActivationOnlyFailures: 0,
+  };
+  let observed = false;
+  for (const scenario of scenarios) {
+    const diagnostics = scenario?.[field];
+    if (!diagnostics?.failureClasses) continue;
+    observed = true;
+    for (const key of Object.keys(diagnostics.failureClasses)) {
+      total[key] += diagnostics.failureClasses[key] ?? 0;
+    }
+    total.implementationActivationOnlyFailures +=
+      diagnostics.implementationActivationOnlyFailures ?? 0;
+  }
+  return observed ? total : null;
+}
+
 /**
  * Collapse one variant's records for a single stimulus into the absolute-role
  * shape the dashboard consumes: quality (0-5 overallScore), efficiency metrics
  * (wall time + token usage), activation, and timeout. With runs:1 there is one
  * record; multiple runs are averaged (activation/timeout are OR'd).
  */
-function roleFromRecords(records) {
+function roleFromRecords(records, targetSkillName = null) {
   if (!records || records.length === 0) return null;
 
   const overallScore = (() => {
@@ -402,10 +874,18 @@ function roleFromRecords(records) {
     };
   }
 
-  const activated = records.some((r) => (r.trajectory?.metrics?.skillActivationCount ?? 0) > 0);
+  const activated = records.some((record) =>
+    targetActivationCount(record, targetSkillName) > 0
+  );
   const timedOut = records.some((r) => r.trajectory?.endReason === "agent_timeout");
 
-  return { overallScore, activated, timedOut, metrics };
+  return {
+    overallScore,
+    activated,
+    timedOut,
+    metrics,
+    postActivation: postActivationFromRecords(records, targetSkillName),
+  };
 }
 
 // Dashboard role object: { judgeResult: { overallScore }, metrics }.
@@ -523,6 +1003,29 @@ function trialDirection(trial) {
   if (winner === "tie") return 0;
   const score = trial.score;
   return typeof score === "number" ? Math.sign(score) : 0;
+}
+
+function classifyNoChangeEvidence({
+  wins,
+  ties,
+  losses,
+  discordant,
+  minCredibleStimuli = MIN_CREDIBLE_STIMULI,
+  reasonCode,
+}) {
+  if (reasonCode === "practical_effect_below_floor") {
+    return wins > losses ? "positive_sparse" : losses > wins ? "negative_sparse" : "mixed";
+  }
+  if (reasonCode !== "no_credible_preference_change") return null;
+  if (wins === 0 && losses === 0 && ties > 0) return "all_ties";
+  if (wins === losses && wins > 0) return "mixed";
+  if (wins > losses) {
+    return discordant < minCredibleStimuli ? "positive_tie_limited" : "positive_unproven";
+  }
+  if (losses > wins) {
+    return discordant < minCredibleStimuli ? "negative_tie_limited" : "negative_unproven";
+  }
+  return null;
 }
 
 function classifyComparisonError(evidence) {
@@ -759,6 +1262,470 @@ function mergeComparisonReports(primaryReport, retryReport) {
 }
 
 /**
+ * A comparison retry judges the whole slice again, so one unlucky judge session
+ * can time out twice in a row and strand an otherwise-complete measurement. The
+ * targeted pass below re-judges only the individual slots that are still errored
+ * for a transient reason, which is both cheaper and far less likely to repeat
+ * the stall. Keep it small: more than a handful of stranded slots is a systemic
+ * judge outage, not bad luck, and must stay measurement-invalid.
+ */
+const MAX_TARGETED_COMPARISON_SLOTS = 3;
+
+/** Trial index encoded in a Vally executor shardKey (`...::trial-<n>`). */
+function recordTrialIndex(record) {
+  const match = /::trial-(\d+)$/.exec(String(record?.shardKey ?? ""));
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * The completed executor trajectories behind one comparison slot.
+ *
+ * Uses the same canonical stimulus accessor as the rest of the adapter, so a
+ * record that carries its stimulus under `gradeResult.stimulusName` or
+ * `stimulusName` is matched exactly as it is everywhere else.
+ */
+function recordsForComparisonSlot(records, stimulusName, trialIndex) {
+  return (records ?? []).filter(
+    (record) =>
+      // `stimulusOf` dereferences the record directly, so guard it here: a
+      // truncated or partly written trajectory file can yield a null entry, and
+      // a throw would take down the whole recovery pass.
+      record != null &&
+      stimulusOf(record) === stimulusName &&
+      recordTrialIndex(record) === trialIndex,
+  );
+}
+
+function isCompleteExecutorRecord(record) {
+  return (
+    record?.type === "trial-result" &&
+    record.status === "success" &&
+    record.trajectory != null
+  );
+}
+
+function trialIndexEvidenceForStimulus(records, stimulusName, expectedVariant) {
+  const indices = new Set();
+  const counts = new Map();
+  let invalidCount = 0;
+  const variantMismatches = [];
+  for (const record of records ?? []) {
+    if (record == null || stimulusOf(record) !== stimulusName) continue;
+    const trialIndex = recordTrialIndex(record);
+    if (record.variant != null && record.variant !== expectedVariant) {
+      variantMismatches.push({
+        trialIndex: Number.isInteger(trialIndex) ? trialIndex : null,
+        variant: record.variant,
+      });
+    }
+    if (!Number.isInteger(trialIndex) || trialIndex < 0) {
+      invalidCount++;
+    } else {
+      indices.add(trialIndex);
+      counts.set(trialIndex, (counts.get(trialIndex) ?? 0) + 1);
+    }
+  }
+  const duplicateIndices = [...counts.entries()]
+    .filter(([, count]) => count > 1)
+    .map(([trialIndex]) => trialIndex);
+  return { indices, invalidCount, duplicateIndices, variantMismatches };
+}
+
+function sameIntegerSet(left, right) {
+  return left.size === right.size && [...left].every((value) => right.has(value));
+}
+
+function targetedSlotIdentityErrors(
+  report,
+  baselineRecords,
+  skilledRecords,
+  baselineVariant = "baseline",
+  skilledVariant = "skilled",
+) {
+  const errors = new Map();
+  for (const stimulus of report?.stimuli ?? []) {
+    const stimulusName = stimulus?.stimulusName;
+    if (!stimulusName) continue;
+    const comparisonIndices = new Set(
+      (stimulus.trials ?? [])
+        .map((trial) => trial?.trialIndex)
+        .filter((trialIndex) => Number.isInteger(trialIndex) && trialIndex >= 0),
+    );
+    const baselineEvidence = trialIndexEvidenceForStimulus(
+      baselineRecords,
+      stimulusName,
+      baselineVariant,
+    );
+    const skilledEvidence = trialIndexEvidenceForStimulus(
+      skilledRecords,
+      stimulusName,
+      skilledVariant,
+    );
+    const baselineIndices = baselineEvidence.indices;
+    const skilledIndices = skilledEvidence.indices;
+    if (
+      baselineEvidence.variantMismatches.length > 0 ||
+      skilledEvidence.variantMismatches.length > 0
+    ) {
+      const describe = (mismatches) =>
+        mismatches
+          .map(
+            ({ trialIndex, variant }) =>
+              `trial ${trialIndex ?? "<invalid>"}=${JSON.stringify(variant)}`,
+          )
+          .join(", ");
+      errors.set(stimulusName, {
+        phase: "comparison_pairing",
+        kind: "permanent",
+        code: "targeted_slot_variant_mismatch",
+        message:
+          `Executor source-file variant mismatch for "${stimulusName}": ` +
+          `baseline expected ${JSON.stringify(baselineVariant)} ` +
+          `[${describe(baselineEvidence.variantMismatches)}], ` +
+          `skilled expected ${JSON.stringify(skilledVariant)} ` +
+          `[${describe(skilledEvidence.variantMismatches)}]`,
+      });
+      continue;
+    }
+    if (
+      baselineEvidence.invalidCount > 0 ||
+      skilledEvidence.invalidCount > 0 ||
+      baselineEvidence.duplicateIndices.length > 0 ||
+      skilledEvidence.duplicateIndices.length > 0 ||
+      !sameIntegerSet(comparisonIndices, baselineIndices) ||
+      !sameIntegerSet(comparisonIndices, skilledIndices)
+    ) {
+      const values = (set) => `[${[...set].sort((a, b) => a - b).join(", ")}]`;
+      errors.set(stimulusName, {
+        phase: "comparison_pairing",
+        kind: "permanent",
+        code: "targeted_slot_trial_identity_mismatch",
+        message:
+          `Comparison/executor trial identity mismatch for "${stimulusName}": ` +
+          `comparison=${values(comparisonIndices)}, ` +
+          `baseline=${values(baselineIndices)} (${baselineEvidence.invalidCount} invalid, ` +
+          `${baselineEvidence.duplicateIndices.length} duplicate), ` +
+          `skilled=${values(skilledIndices)} (${skilledEvidence.invalidCount} invalid, ` +
+          `${skilledEvidence.duplicateIndices.length} duplicate)`,
+      });
+    }
+  }
+  return errors;
+}
+
+/**
+ * Slots that are still errored after the slice-level retry and whose latest
+ * failure is a transient judge fault (session.idle timeout, throttling, 5xx).
+ *
+ * Permanent and unclassifiable judge faults are never returned, and a trial that
+ * produced a verdict — including a loss or a dormancy-contract failure — is not
+ * errored at all, so it can never enter this list.
+ */
+function transientComparisonSlots(report) {
+  const keyCounts = comparisonTrialKeyCounts(report);
+  const slots = [];
+  for (const stimulus of report?.stimuli ?? []) {
+    for (const trial of stimulus.trials ?? []) {
+      if (!trial.errored) continue;
+      const key = comparisonTrialKey(stimulus.stimulusName, trial);
+      if (key === null || keyCounts.get(key) !== 1) continue;
+      const originalError = classifyComparisonError(trial.evidence);
+      const finalError = trial.retryError ?? originalError;
+      const coarseRetryCrashed =
+        finalError.code === "comparison_retry_invocation_failed";
+      if (finalError.kind !== "transient" && !(coarseRetryCrashed && originalError.kind === "transient")) {
+        continue;
+      }
+      slots.push({
+        key,
+        stimulusName: stimulus.stimulusName,
+        trialIndex: trial.trialIndex,
+        error: finalError.kind === "transient" ? finalError : originalError,
+        priorAttemptHistory:
+          report.retrySummary?.persistentErrors?.find(
+            (entry) =>
+              entry.stimulusName === stimulus.stimulusName
+              && entry.trialIndex === trial.trialIndex,
+          )?.attemptHistory ?? [
+            { attempt: 1, ...originalError },
+            ...(trial.retryError ? [{ attempt: 2, ...trial.retryError }] : []),
+          ],
+      });
+    }
+  }
+  return slots;
+}
+
+/**
+ * Re-judge one comparison slot from its preserved executor trajectories.
+ *
+ * The narrowed slice holds exactly one baseline and one treatment trajectory, so
+ * the retry report must describe exactly one trial for the planned stimulus. Any
+ * other shape is ambiguous and leaves the original error in place.
+ */
+function recoverComparisonSlot(slot, config) {
+  const baselineSlot = recordsForComparisonSlot(
+    config.baselineRecords,
+    slot.stimulusName,
+    slot.trialIndex,
+  );
+  const skilledSlot = recordsForComparisonSlot(
+    config.skilledRecords,
+    slot.stimulusName,
+    slot.trialIndex,
+  );
+  if (baselineSlot.length !== 1 || skilledSlot.length !== 1) {
+    // Missing evidence and duplicate evidence are different faults: the first
+    // means the slot has no preserved trajectory to re-judge, the second means
+    // the slot does not identify a single trajectory. Both are fail-closed, but
+    // they need different investigation, so they must not share one code.
+    const missing = baselineSlot.length === 0 || skilledSlot.length === 0;
+    return {
+      ok: false,
+      error: {
+        phase: "comparison_pairing",
+        kind: "permanent",
+        code: missing
+          ? "targeted_slot_trajectory_missing"
+          : "targeted_slot_trajectory_ambiguous",
+        message:
+          `Expected exactly one preserved baseline and treatment trajectory for the slot, ` +
+          `found ${baselineSlot.length} baseline and ${skilledSlot.length} treatment record(s)`,
+      },
+    };
+  }
+  if (
+    !isCompleteExecutorRecord(baselineSlot[0]) ||
+    !isCompleteExecutorRecord(skilledSlot[0])
+  ) {
+    const describe = (record) =>
+      `type=${record?.type ?? "<missing>"} ` +
+      `status=${record?.status ?? "<missing>"} ` +
+      `trajectory=${record?.trajectory == null ? "missing" : "present"}`;
+    return {
+      ok: false,
+      error: {
+        phase: "comparison_pairing",
+        kind: "permanent",
+        code: "targeted_slot_trajectory_incomplete",
+        message:
+          `Expected successful complete executor trajectories, found ` +
+          `baseline ${describe(baselineSlot[0])}; ` +
+          `treatment ${describe(skilledSlot[0])}`,
+      },
+    };
+  }
+
+  const baselineVariant = config.baselineVariant ?? "baseline";
+  const skilledVariant = config.skilledVariant ?? "skilled";
+  const baselineRecordVariant = baselineSlot[0]?.variant;
+  const skilledRecordVariant = skilledSlot[0]?.variant;
+  if (
+    (baselineRecordVariant != null && baselineRecordVariant !== baselineVariant)
+    || (skilledRecordVariant != null && skilledRecordVariant !== skilledVariant)
+  ) {
+    return {
+      ok: false,
+      error: {
+        phase: "comparison_pairing",
+        kind: "permanent",
+        code: "targeted_slot_variant_mismatch",
+        message:
+          `Expected preserved variants ${baselineVariant}/${skilledVariant}, found ` +
+          `${baselineRecordVariant ?? "<source-file>"}/${skilledRecordVariant ?? "<source-file>"}`,
+      },
+    };
+  }
+
+  const stem = `${config.filePrefix}__slot${config.slotOrdinal}`;
+  const baselineSliceFile = join(config.workDir, `${stem}__baseline.jsonl`);
+  const skilledSliceFile = join(config.workDir, `${stem}__skilled.jsonl`);
+  const outFile = join(config.workDir, `${stem}__compare.jsonl`);
+  writeFileSync(baselineSliceFile, `${JSON.stringify(baselineSlot[0])}\n`);
+  writeFileSync(skilledSliceFile, `${JSON.stringify(skilledSlot[0])}\n`);
+
+  let retryReport;
+  try {
+    retryReport = config.compare(baselineSliceFile, skilledSliceFile, outFile);
+  } catch (err) {
+    return {
+      ok: false,
+      error: {
+        phase: "comparison_judge",
+        kind: "unknown",
+        code: "targeted_retry_invocation_failed",
+        message: err instanceof Error ? err.message : String(err),
+      },
+    };
+  }
+
+  const allTrials = (retryReport?.stimuli ?? [])
+    .flatMap((stimulus) => stimulus.trials ?? []);
+  const trials = (retryReport?.stimuli ?? [])
+    .filter((stimulus) => stimulus.stimulusName === slot.stimulusName)
+    .flatMap((stimulus) => stimulus.trials ?? []);
+  if (allTrials.length !== 1 || trials.length !== 1) {
+    return {
+      ok: false,
+      error: {
+        phase: "comparison_judge",
+        kind: "unknown",
+        code: "targeted_retry_result_ambiguous",
+        message:
+          `Targeted comparison retry returned ${allTrials.length} total trial(s), ` +
+          `${trials.length} for the planned slot`,
+      },
+    };
+  }
+  if (trials[0].errored) {
+    return { ok: false, error: classifyComparisonError(trials[0].evidence) };
+  }
+  const validWinner = new Set(["treatment", "baseline", "tie"]).has(
+    trials[0].winner,
+  );
+  if (!validWinner && !Number.isFinite(trials[0].score)) {
+    return {
+      ok: false,
+      error: {
+        phase: "comparison_judge",
+        kind: "permanent",
+        code: "targeted_retry_result_invalid",
+        message:
+          "Targeted comparison retry returned a trial without a valid winner or numeric score",
+      },
+    };
+  }
+  return { ok: true, trial: trials[0] };
+}
+
+/**
+ * Bounded recovery pass for transient comparison-judge faults.
+ *
+ * Re-judges each still-errored transient slot on its own, replaces only those
+ * slots, and leaves every successful judgment frozen. Unresolved slots stay
+ * errored so the measurement-validity gate keeps failing the leg.
+ */
+function recoverTransientComparisonSlots(primaryReport, config) {
+  const compare = config.compare ?? runCompare;
+  const maxSlots = config.maxSlots ?? MAX_TARGETED_COMPARISON_SLOTS;
+  const slots = transientComparisonSlots(primaryReport);
+  const identityErrors = targetedSlotIdentityErrors(
+    primaryReport,
+    config.baselineRecords,
+    config.skilledRecords,
+    config.baselineVariant ?? "baseline",
+    config.skilledVariant ?? "skilled",
+  );
+  const targeted = {
+    maxSlots,
+    plannedSlotCount: slots.length,
+    attemptedSlotCount: 0,
+    recoveredSlotCount: 0,
+    unresolvedSlotCount: 0,
+    skippedReason: null,
+    recoveredSlots: [],
+    unresolvedSlots: [],
+  };
+  if (slots.length === 0) return primaryReport;
+  if (slots.length > maxSlots) {
+    targeted.unresolvedSlotCount = slots.length;
+    targeted.skippedReason =
+      `${slots.length} comparison slot(s) remain transiently errored, above the ` +
+      `targeted recovery limit of ${maxSlots}; treating this as a systemic judge failure.`;
+    warn(targeted.skippedReason);
+    const skipped = structuredClone(primaryReport);
+    skipped.retrySummary = { ...(skipped.retrySummary ?? {}), targetedRecovery: targeted };
+    return skipped;
+  }
+
+  const recovered = new Map();
+  for (const [index, slot] of slots.entries()) {
+    warn(
+      `Re-judging transient comparison slot "${slot.stimulusName}" trial ${slot.trialIndex} ` +
+        `(${slot.error.code}) from preserved executor trajectories`,
+    );
+    targeted.attemptedSlotCount++;
+    const identityError = identityErrors.get(slot.stimulusName);
+    const outcome = identityError
+      ? { ok: false, error: identityError }
+      : recoverComparisonSlot(slot, {
+          ...config,
+          compare,
+          slotOrdinal: index + 1,
+        });
+    if (outcome.ok) {
+      recovered.set(slot.key, { slot, trial: outcome.trial });
+      targeted.recoveredSlotCount++;
+      targeted.recoveredSlots.push({
+        stimulusName: slot.stimulusName,
+        trialIndex: slot.trialIndex,
+        recoveredFrom: slot.error,
+      });
+    } else {
+      targeted.unresolvedSlotCount++;
+      targeted.unresolvedSlots.push({
+        stimulusName: slot.stimulusName,
+        trialIndex: slot.trialIndex,
+        attemptHistory: [
+          ...slot.priorAttemptHistory,
+          { attempt: 3, ...outcome.error },
+        ],
+      });
+    }
+  }
+
+  if (recovered.size === 0) {
+    const unchanged = structuredClone(primaryReport);
+    unchanged.retrySummary = { ...(unchanged.retrySummary ?? {}), targetedRecovery: targeted };
+    return unchanged;
+  }
+
+  const report = structuredClone(primaryReport);
+  for (const stimulus of report.stimuli ?? []) {
+    stimulus.trials = (stimulus.trials ?? []).map((trial) => {
+      const key = comparisonTrialKey(stimulus.stimulusName, trial);
+      const replacement = key === null ? undefined : recovered.get(key);
+      if (!trial.errored || !replacement) return trial;
+      return {
+        ...replacement.trial,
+        trialIndex: trial.trialIndex,
+        comparisonAttempt: 3,
+        targetedRecovery: true,
+        recoveredFrom: replacement.slot.error,
+      };
+    });
+  }
+
+  const previous = report.retrySummary ?? {};
+  const recoveredKeys = new Set(
+    [...recovered.values()].map((entry) =>
+      comparisonTrialKey(entry.slot.stimulusName, { trialIndex: entry.slot.trialIndex }),
+    ),
+  );
+  report.retrySummary = {
+    ...previous,
+    attempts: 3,
+    recoveredSlots: (previous.recoveredSlots ?? 0) + recovered.size,
+    recoveredErrors: [
+      ...(previous.recoveredErrors ?? []),
+      ...[...recovered.values()].map((entry) => ({
+        stimulusName: entry.slot.stimulusName,
+        trialIndex: entry.slot.trialIndex,
+        attempts: 3,
+        targetedRecovery: true,
+        ...entry.slot.error,
+      })),
+    ],
+    persistentErrors: (previous.persistentErrors ?? []).filter(
+      (entry) =>
+        !recoveredKeys.has(comparisonTrialKey(entry.stimulusName, { trialIndex: entry.trialIndex })),
+    ),
+    targetedRecovery: targeted,
+  };
+  return summarizeComparisonTrials(report, true);
+}
+
+/**
  * Run `vally compare` in two-run mode over one eval's baseline vs skilled
  * slices and return the parsed comparison record (or null on failure).
  */
@@ -873,12 +1840,13 @@ function pct(x) {
   return `${(x * 100).toFixed(1)}%`;
 }
 
-function comparisonToVerdict(report, identity, roles, nonActivationStims) {
+function comparisonToVerdict(report, identity, roles, nonActivationStims, targetKind = "skill") {
   const s = report.summary;
   const unmatchedBaseline = report.unmatchedBaseline ?? [];
   const unmatchedTreatment = report.unmatchedTreatment ?? [];
   const unmatchedTrialCount = unmatchedBaseline.length + unmatchedTreatment.length;
   const identityErrors = comparisonTrialIdentityErrors(report);
+  const nonActivation = nonActivationStims ?? new Set();
 
   // Raw paired trials remain authoritative for report-integrity checks, retry
   // accounting, and within-stimulus reliability. They are not independent task
@@ -914,13 +1882,16 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
 
   // Collapse repeated runs to one vote per stimulus. A stimulus votes in the
   // direction supported by more of its successful runs; an even split or all
-  // ties contributes one stimulus-level tie.
+  // ties contributes one stimulus-level tie. Explicit dormancy scenarios retain
+  // their vote as report-only evidence but do not enter the preference gate:
+  // correct dormancy makes the skilled and baseline arms equivalent by design.
   const stimulusVotes = (report.stimuli ?? []).map((stimulus) => {
     const counted = (stimulus.trials ?? []).filter((trial) => !trial.errored);
     const stimulusWins = counted.filter((trial) => trialDirection(trial) > 0).length;
     const stimulusLosses = counted.filter((trial) => trialDirection(trial) < 0).length;
     return {
       stimulusName: stimulus.stimulusName,
+      preferenceGateEligible: !nonActivation.has(stimulus.stimulusName),
       runCount: counted.length,
       wins: stimulusWins,
       ties: counted.length - stimulusWins - stimulusLosses,
@@ -928,10 +1899,18 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
       direction: stimulusWins > stimulusLosses ? 1 : stimulusLosses > stimulusWins ? -1 : 0,
     };
   });
-  const directions = stimulusVotes.filter((vote) => vote.runCount > 0).map((vote) => vote.direction);
+  const preferenceVotes = stimulusVotes.filter(
+    (vote) => vote.preferenceGateEligible && vote.runCount > 0,
+  );
+  const excludedVotes = stimulusVotes.filter((vote) => !vote.preferenceGateEligible);
+  const scoredExcludedVotes = excludedVotes.filter((vote) => vote.runCount > 0);
+  const directions = preferenceVotes.map((vote) => vote.direction);
   const wins = directions.filter((value) => value > 0).length;
   const losses = directions.filter((value) => value < 0).length;
   const ties = directions.length - wins - losses;
+  const excludedWins = scoredExcludedVotes.filter((vote) => vote.direction > 0).length;
+  const excludedLosses = scoredExcludedVotes.filter((vote) => vote.direction < 0).length;
+  const excludedTies = scoredExcludedVotes.length - excludedWins - excludedLosses;
 
   // Too few distinct stimulus votes for any record to reach significance is an
   // eval-design problem. A stimulus count depressed by comparison errors or
@@ -948,11 +1927,10 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
   const netWin = directions.length ? (wins - losses) / directions.length : 0;
   const credible = pValue <= SIGN_TEST_ALPHA;
   const practicallyMeaningful = Math.abs(netWin) >= MIN_PRACTICAL_NET_WIN;
-  const passed =
+  const preferencePassed =
     conclusive && !underpowered && direction === "better" && credible && practicallyMeaningful;
   const regressed =
     conclusive && !underpowered && direction === "worse" && credible && practicallyMeaningful;
-  const nonActivation = nonActivationStims ?? new Set();
 
   // Compare's per-stimulus preference (meanScore + trials), keyed by name so we
   // can attach it to the dashboard scenario carrying the absolute role data.
@@ -964,26 +1942,37 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
 
   const { baselineByStim, skilledByStim, pluginByStim, hasPlugin } = roles;
 
-  // The authoritative scenario set is every stimulus that actually ran, in any
-  // variant, unioned with anything compare reported.
+  const observedStimulusNames = new Set([
+    ...skilledByStim.keys(),
+    ...baselineByStim.keys(),
+    ...(pluginByStim ? pluginByStim.keys() : []),
+    ...compareByStim.keys(),
+  ]);
+
+  // The authoritative scenario set includes every observed stimulus plus every
+  // declared dormancy contract. A missing dormant stimulus is retained as an
+  // explicit contract failure rather than disappearing from the verdict.
   const stimulusNames = [
     ...new Set([
-      ...skilledByStim.keys(),
-      ...baselineByStim.keys(),
-      ...(pluginByStim ? pluginByStim.keys() : []),
-      ...compareByStim.keys(),
+      ...observedStimulusNames,
+      ...nonActivation,
     ]),
   ].sort();
 
   const scenarios = stimulusNames.map((name) => {
     const st = compareByStim.get(name);
-    const baseline = roleFromRecords(baselineByStim.get(name));
-    const skilled = roleFromRecords(skilledByStim.get(name));
-    const plugin = hasPlugin ? roleFromRecords(pluginByStim.get(name)) : null;
+    const targetSkillName = targetKind === "skill" ? identity.skill : null;
+    const expectActivation = !nonActivation.has(name);
+    const baseline = roleFromRecords(baselineByStim.get(name), targetSkillName);
+    const skilled = roleFromRecords(skilledByStim.get(name), targetSkillName);
+    const plugin = hasPlugin
+      ? roleFromRecords(pluginByStim.get(name), targetSkillName)
+      : null;
+    const workKind = stimulusWorkKind(baselineByStim.get(name));
 
-    // Per-scenario record on the same win/tie/loss basis as the verdict, so a
-    // scenario row can never point the opposite way to the verdict it feeds.
-    // Computed once here rather than re-derived by each renderer.
+    // Per-scenario preference record, computed once rather than re-derived by
+    // each renderer. Dormancy rows retain this evidence even though they do not
+    // feed the preference verdict.
     const counted = (st?.trials ?? []).filter((t) => !t.errored);
     const vote = voteByStim.get(name);
     const sWins = vote?.wins ?? 0;
@@ -1002,6 +1991,7 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
       // triage; the gate never reads it.
       meanScore: st?.meanScore ?? 0,
       trials: (st?.trials ?? []).map((t) => ({
+        trialIndex: t.trialIndex,
         winner: t.winner,
         magnitude: t.magnitude,
         score: t.score,
@@ -1010,27 +2000,56 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
         treatmentPassed: t.treatmentPassed ?? null,
         errored: t.errored ?? false,
       })),
-      // Absolute dashboard fields. `expect_activation: false` in the eval spec
-      // marks a scenario where the skill should stay dormant, so a correct
-      // non-activation isn't reported as a missing activation.
+      // Absolute dashboard fields. `tags.expect_activation: "false"` in the eval spec
+      // marks a scenario where the skill should stay dormant. It remains visible
+      // as comparison and completion evidence, but it does not vote in the
+      // preference gate.
       expectActivation: !nonActivation.has(name),
+      preferenceGateEligible: !nonActivation.has(name),
+      preferenceGateExclusionReason: nonActivation.has(name)
+        ? "activation_contract_only"
+        : null,
+      observedInAnyRole: observedStimulusNames.has(name),
       timedOut: Boolean(skilled?.timedOut),
-      skillActivationIsolated: { activated: Boolean(skilled?.activated) },
+      stimulusWork: workKind,
+      skillActivationIsolated: activationDiagnostics(
+        skilled,
+        skilledByStim.get(name),
+        targetSkillName,
+        expectActivation,
+        workKind,
+        targetKind === "skill",
+      ),
       baseline: roleToDashboard(baseline),
       skilledIsolated: roleToDashboard(skilled),
     };
+    if (targetKind === "agent") {
+      scenario.agentActivationIsolated = { activated: Boolean(skilled?.activated) };
+    }
     if (hasPlugin) {
-      scenario.skillActivationPlugin = { activated: Boolean(plugin?.activated) };
+      scenario.skillActivationPlugin = activationDiagnostics(
+        plugin,
+        pluginByStim.get(name),
+        targetSkillName,
+        expectActivation,
+        workKind,
+        targetKind === "skill",
+      );
+      if (targetKind === "agent") {
+        scenario.agentActivationPlugin = { activated: Boolean(plugin?.activated) };
+      }
       scenario.skilledPlugin = roleToDashboard(plugin);
     }
     return scenario;
   });
 
   // This is the authoritative gate evidence. Raw repeated-run outcomes remain
-  // available in scenarios[].trials and comparisonTrialEvidence.
+  // available in scenarios[].trials and comparisonTrialEvidence; explicitly
+  // excluded dormancy outcomes are summarized separately below.
   const scenarioEvidence = {
     gateEligible: true,
-    reason: "Authoritative: repeated runs are collapsed to one directional vote per stimulus",
+    reason:
+      "Authoritative: repeated runs are collapsed to one directional vote per preference-eligible stimulus",
     count: directions.length,
     wins,
     ties,
@@ -1040,6 +2059,19 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
     netWin,
     pValue,
     alpha: SIGN_TEST_ALPHA,
+  };
+  const excludedScenarioEvidence = {
+    gateEligible: false,
+    reason:
+      "Activation-contract-only stimuli are retained but excluded from preference inference",
+    exclusionReason: "activation_contract_only",
+    count: excludedVotes.length,
+    scoredCount: scoredExcludedVotes.length,
+    unscoredCount: excludedVotes.length - scoredExcludedVotes.length,
+    wins: excludedWins,
+    ties: excludedTies,
+    losses: excludedLosses,
+    discordant: excludedWins + excludedLosses,
   };
 
   // Vally compare currently exposes aggregate per-arm pass booleans. They are
@@ -1068,6 +2100,65 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
     }
   }
 
+  // `tags.expect_activation: "false"` is an explicit contract on the isolated target
+  // skill. Plugin activity cannot prove a violation because the plugin arm does
+  // not identify which sibling skill emitted the activity event.
+  const activationContractScenarios = scenarios
+    .filter((scenario) => scenario.expectActivation === false)
+    .map((scenario) => {
+      const observedInIsolatedRole = skilledByStim.has(scenario.scenarioName);
+      const activated = targetKind === "agent"
+        ? scenario.agentActivationIsolated?.activated
+        : scenario.skillActivationIsolated?.activated;
+      return {
+        scenarioName: scenario.scenarioName,
+        expected: "dormant",
+        observed: activated
+          ? "activated"
+          : observedInIsolatedRole
+            ? "dormant"
+            : "missing",
+        satisfied: observedInIsolatedRole && !activated,
+      };
+    });
+  const unmatchedDormancyStimuli = [...nonActivation]
+    .filter((name) => !observedStimulusNames.has(name))
+    .sort();
+  const activationContractFailures = activationContractScenarios.filter(
+    (scenario) => !scenario.satisfied,
+  );
+  for (const scenarioName of unmatchedDormancyStimuli) {
+    if (!activationContractFailures.some((failure) => failure.scenarioName === scenarioName)) {
+      activationContractFailures.push({
+        scenarioName,
+        expected: "dormant",
+        observed: "missing",
+        satisfied: false,
+      });
+    }
+  }
+  if (unmatchedDormancyStimuli.length > 0) {
+    warn(
+      `${identity.plugin}/${identity.skill}: ${unmatchedDormancyStimuli.length} dormancy annotation(s) ` +
+        `matched no observed stimulus: ${unmatchedDormancyStimuli.join(", ")}`,
+    );
+  }
+  const activationContract = {
+    evaluated: true,
+    requiredForPass: true,
+    source: `isolated_target_${targetKind}_activation`,
+    reason:
+      "Explicit dormancy expectations are evaluated independently of preference",
+    count: activationContractScenarios.length,
+    satisfied: activationContractScenarios.length - activationContractFailures.length,
+    violated: activationContractFailures.length,
+    passed: activationContractFailures.length === 0,
+    failures: activationContractFailures,
+    scenarios: activationContractScenarios,
+    unmatchedDormancyStimuli,
+  };
+  const passed = preferencePassed && activationContract.passed;
+
   const sweep = directions.length > 0 && wins === directions.length;
   // The sign test conditions on discordant (non-tie) stimulus votes, so this —
   // not the total stimulus-vote count — decides whether any record could have
@@ -1082,10 +2173,13 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
         ? "inconclusive (unmatched trajectories)"
         : !summaryAgrees
           ? `inconclusive (compare report inconsistent: summary says ${s.trialCount} trial(s) ` +
-            `${s.wins}W/${s.ties}T/${s.losses}L, trials show ${directions.length} ` +
-            `${wins}W/${ties}T/${losses}L)`
-          : underpowered
-            ? `underpowered (${directions.length} counted stimulus vote(s); a credible verdict needs at ` +
+            `${s.wins}W/${s.ties}T/${s.losses}L, trials show ${trialDirections.length} ` +
+            `${trialWins}W/${trialTies}T/${trialLosses}L)`
+          : !activationContract.passed
+            ? `activation contract failed (${activationContract.violated} explicit dormancy ` +
+              `scenario(s) activated the isolated target skill)`
+            : underpowered
+            ? `underpowered (${directions.length} preference-eligible stimulus vote(s); a credible verdict needs at ` +
               `least ${MIN_CREDIBLE_STIMULI}${sweep ? ", and this eval won every one of them" : ""}) — ` +
               `add distinct, discriminating stimuli; repeated runs do not increase task breadth`
             : credible && direction !== "none" && !practicallyMeaningful
@@ -1099,20 +2193,23 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
                 : wins <= losses
                   ? "no improvement"
                   : discordant < MIN_CREDIBLE_STIMULI
-                    ? `not credible — ${ties} of ${directions.length} stimulus vote(s) tied, leaving only ` +
-                      `${discordant} discordant stimulus vote(s). The sign test conditions on non-tie ` +
+                    ? `not credible — ${ties} of ${directions.length} preference-eligible stimulus vote(s) tied, leaving only ` +
+                      `${discordant} discordant preference vote(s). The sign test conditions on non-tie ` +
                       `stimulus votes and cannot reach ${SIGN_TEST_ALPHA} below ${MIN_CREDIBLE_STIMULI}, so ` +
                       `no record could have passed here — this is not a measured null. Either the ` +
-                      `skill is inert on these scenarios (make them discriminate) or the eval ` +
+                      `${targetKind} is inert on these scenarios (make them discriminate) or the eval ` +
                       `needs more distinct stimuli to clear the ties`
                     : `not credible (sign test p=${pValue.toFixed(3)} > ${SIGN_TEST_ALPHA})`;
 
   const reason =
     `Net win ${netWin >= 0 ? "+" : ""}${pct(netWin)} ` +
-    `(${wins}W/${ties}T/${losses}L over ${directions.length} stimulus vote(s), ` +
+    `(${wins}W/${ties}T/${losses}L over ${directions.length} preference-eligible stimulus vote(s), ` +
     `sign test p=${pValue.toFixed(3)}), ` +
     `mean preference ${s.meanScore >= 0 ? "+" : ""}${pct(s.meanScore)}` +
     ` across ${trialDirections.length} paired run(s)` +
+    `${excludedScenarioEvidence.count
+      ? `, ${excludedScenarioEvidence.count} dormancy stimulus/stimuli excluded from preference`
+      : ""}` +
     `${s.erroredCount ? `, ${s.erroredCount} errored` : ""}` +
     `${unmatchedTrialCount ? `, ${unmatchedTrialCount} unmatched` : ""} — ${credibility}`;
 
@@ -1155,6 +2252,9 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
           : unmatchedTrialCount > 0
             ? { code: "unmatched_trajectories", phase: "comparison_pairing" }
             : { code: "comparison_summary_mismatch", phase: "adapter" };
+  } else if (!activationContract.passed) {
+    state = VERDICT_STATES.VALID_NO_CHANGE;
+    stateReason = { code: "activation_contract_failed", phase: "activation" };
   } else if (underpowered) {
     state = VERDICT_STATES.INVALID_INCONCLUSIVE;
     stateReason = { code: "underpowered", phase: "eval_design" };
@@ -1174,12 +2274,22 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
     state = VERDICT_STATES.VALID_NO_CHANGE;
     stateReason = { code: "no_credible_preference_change", phase: "decision" };
   }
+  const noChangeDiagnosis = classifyNoChangeEvidence({
+    wins,
+    ties,
+    losses,
+    discordant,
+    minCredibleStimuli: MIN_CREDIBLE_STIMULI,
+    reasonCode: stateReason.code,
+  });
 
   return {
     skillName: identity.skill,
     skillPath: identity.skillPath,
+    skillKind: targetKind,
     state,
     stateReason,
+    noChangeDiagnosis,
     conclusive,
     underpowered,
     minCredibleStimuli: MIN_CREDIBLE_STIMULI,
@@ -1221,7 +2331,8 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
     trialCount: directions.length,
     comparisonTrialEvidence: {
       gateEligible: false,
-      reason: "Reliability only: repeated runs are not independent task samples",
+      reason:
+        "Reliability only: all repeated runs, including preference-excluded dormancy runs, are retained",
       count: trialDirections.length,
       wins: trialWins,
       ties: trialTies,
@@ -1235,7 +2346,18 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
     mcnemar: s.mcnemar,
     metricDeltas: s.metricDeltas,
     scenarioEvidence,
+    excludedScenarioEvidence,
+    activationContract,
     completionTransitions,
+    failureClassification: {
+      source: "executor_errors_and_failed_grades",
+      reason:
+        "Each failed run is attributed to routing, tool/execution, post-activation continuation, " +
+        "or content quality; implementation stops count only continuation-class activation-only " +
+        "failures on stimuli whose baseline edited files",
+      isolated: sumFailureClasses(scenarios, "skillActivationIsolated"),
+      plugin: hasPlugin ? sumFailureClasses(scenarios, "skillActivationPlugin") : null,
+    },
     comparisonAttempts: report.retrySummary ?? {
       attempts: 1,
       retriedSlots: 0,
@@ -1253,10 +2375,12 @@ function comparisonToVerdict(report, identity, roles, nonActivationStims) {
 
 function verdictSummaryLine(v) {
   const icon =
-    v.state === VERDICT_STATES.INVALID_INCONCLUSIVE || !v.conclusive || v.underpowered
+    v.state === VERDICT_STATES.INVALID_INCONCLUSIVE || !v.conclusive
       ? "⚠️"
       : v.state === VERDICT_STATES.VALID_REGRESSION
         ? "🔻"
+        : v.stateReason?.code === "activation_contract_failed"
+          ? "⛔"
         : v.passed
           ? "✅"
           : v.preferenceRegressed
@@ -1274,7 +2398,7 @@ function verdictSummaryLine(v) {
   return `${icon} ${v.skillName}: ${v.reason}${scenarios ? "\n" + scenarios : ""}`;
 }
 
-function invalidVerdict(identity, cause, message, accounting = {}) {
+function invalidVerdict(identity, cause, message, accounting = {}, targetKind = "skill") {
   const error = {
     phase: cause.phase,
     kind: cause.kind ?? "permanent",
@@ -1284,6 +2408,7 @@ function invalidVerdict(identity, cause, message, accounting = {}) {
   return {
     skillName: identity.skill,
     skillPath: identity.skillPath,
+    skillKind: targetKind,
     state: VERDICT_STATES.INVALID_INCONCLUSIVE,
     stateReason: { code: cause.code, phase: cause.phase },
     conclusive: false,
@@ -1315,6 +2440,31 @@ function invalidVerdict(identity, cause, message, accounting = {}) {
       netWin: 0,
       pValue: 1,
       alpha: SIGN_TEST_ALPHA,
+    },
+    excludedScenarioEvidence: {
+      gateEligible: false,
+      reason: "No complete comparison was available",
+      exclusionReason: "activation_contract_only",
+      count: 0,
+      scoredCount: 0,
+      unscoredCount: 0,
+      wins: 0,
+      ties: 0,
+      losses: 0,
+      discordant: 0,
+    },
+    activationContract: {
+      evaluated: false,
+      requiredForPass: true,
+      source: "isolated_target_skill_activation",
+      reason: "No activation contract could be evaluated",
+      count: 0,
+      satisfied: 0,
+      violated: 0,
+      passed: null,
+      failures: [],
+      scenarios: [],
+      unmatchedDormancyStimuli: [],
     },
     completionTransitions: {
       gateEligible: false,
@@ -1364,15 +2514,240 @@ function invalidVerdict(identity, cause, message, accounting = {}) {
   };
 }
 
-function writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval) {
+// ---------------------------------------------------------------------------
+// Execution provenance
+// ---------------------------------------------------------------------------
+
+const EXECUTION_CONTEXT_SCHEMA_VERSION = 1;
+const NATIVE_PROVENANCE_EVENT =
+  /"type"\s*:\s*"(?:session\.start|session\.model_change|assistant\.message)"/;
+
+function findSessionMetadataFiles(root) {
+  const found = [];
+  const pending = [root];
+  while (pending.length > 0) {
+    const dir = pending.pop();
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) pending.push(full);
+      else if (entry.isFile() && entry.name === "metadata.json") found.push(full);
+    }
+  }
+  return found;
+}
+
+/**
+ * Index Vally native session logs (<trial>/metadata.json + events.jsonl) by
+ * trajectory id, which equals results.jsonl `trajectory.id`. Later roots win,
+ * so executor-retry logs supersede an original attempt with the same id.
+ */
+function indexNativeSessionLogs(roots) {
+  const index = new Map();
+  for (const root of roots ?? []) {
+    if (!root || !existsSync(root)) continue;
+    for (const metadataPath of findSessionMetadataFiles(root)) {
+      let metadata;
+      try {
+        metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
+      } catch {
+        continue;
+      }
+      if (typeof metadata?.trajectoryId !== "string") continue;
+      // metadata.eventsPath is the runner's absolute path; the artifact may be
+      // relocated, so resolve the log next to its metadata instead.
+      index.set(metadata.trajectoryId, { dir: dirname(metadataPath), metadata });
+    }
+  }
+  return index;
+}
+
+/**
+ * Read the runtime's own account of one session: which runtime and model ran
+ * it, with what reasoning effort and context tier, and how the last assistant
+ * message ended. Finish reasons are not available because the runtime emits
+ * assistant.usage as an ephemeral event that is never persisted.
+ */
+function summarizeNativeSession(entry) {
+  const summary = {
+    sessionLog: false,
+    runtimeVersion: null,
+    producer: null,
+    selectedModel: null,
+    providerId: null,
+    reasoningEffort: null,
+    contextTier: null,
+    modelChanges: 0,
+    terminalPhase: null,
+    apiProvider: null,
+  };
+  if (!entry) return summary;
+  let text;
+  try {
+    text = readFileSync(join(entry.dir, "events.jsonl"), "utf8");
+  } catch {
+    return summary;
+  }
+  summary.sessionLog = true;
+  let sawStart = false;
+  let lastAssistant = null;
+  for (const line of text.split("\n")) {
+    if (!NATIVE_PROVENANCE_EVENT.test(line)) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const data = event?.data ?? {};
+    if (event.type === "session.start" && !sawStart) {
+      sawStart = true;
+      summary.runtimeVersion = data.copilotVersion ?? null;
+      summary.producer = data.producer ?? null;
+      summary.selectedModel = data.selectedModel ?? null;
+      summary.providerId = data.providerId ?? null;
+      // The runtime omits or nulls these when it applies its own default.
+      summary.reasoningEffort = data.reasoningEffort ?? "default";
+      summary.contextTier = data.contextTier ?? "default";
+    } else if (event.type === "session.model_change") {
+      summary.modelChanges += 1;
+      if (data.newModel) summary.selectedModel = data.newModel;
+      if (data.reasoningEffort !== undefined) {
+        summary.reasoningEffort = data.reasoningEffort ?? "default";
+      }
+      if (data.contextTier !== undefined) {
+        summary.contextTier = data.contextTier ?? "default";
+      }
+    } else if (event.type === "assistant.message" && !data.parentToolCallId) {
+      lastAssistant = data;
+    }
+  }
+  if (lastAssistant) {
+    summary.terminalPhase = lastAssistant.phase ?? "unspecified";
+    summary.apiProvider =
+      lastAssistant.serverTools?.provider ?? lastAssistant.reasoningBlocks?.provider ?? null;
+    // session.start omits providerId for the default provider.
+    summary.providerId ??= lastAssistant.providerId ?? null;
+  }
+  return summary;
+}
+
+function emptyObservedProvenance() {
+  return {
+    trials: 0,
+    trialsWithSessionLog: 0,
+    missingSessionLogs: 0,
+    runtimeVersions: {},
+    producers: {},
+    models: {},
+    providerIds: {},
+    apiProviders: {},
+    reasoningEfforts: {},
+    contextTiers: {},
+    terminalPhases: {},
+    modelChangeTrials: 0,
+  };
+}
+
+function countInto(map, value) {
+  const key = value ?? "unknown";
+  map[key] = (map[key] ?? 0) + 1;
+}
+
+function addObservedProvenance(observed, session) {
+  observed.trials += 1;
+  if (!session.sessionLog) {
+    observed.missingSessionLogs += 1;
+    return;
+  }
+  observed.trialsWithSessionLog += 1;
+  countInto(observed.runtimeVersions, session.runtimeVersion);
+  countInto(observed.producers, session.producer);
+  countInto(observed.models, session.selectedModel);
+  countInto(observed.providerIds, session.providerId);
+  countInto(observed.apiProviders, session.apiProvider);
+  countInto(observed.reasoningEfforts, session.reasoningEffort);
+  countInto(observed.contextTiers, session.contextTier);
+  countInto(observed.terminalPhases, session.terminalPhase ?? "none");
+  if (session.modelChanges > 0) observed.modelChangeTrials += 1;
+}
+
+function loadExecutionManifest(path) {
+  if (!path) return { status: "not_provided", manifest: null };
+  try {
+    return { status: "loaded", manifest: JSON.parse(readFileSync(path, "utf8")) };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    warn(`execution context manifest ${path} is unreadable (${detail}); toolchain identity omitted`);
+    return { status: "unreadable", manifest: null };
+  }
+}
+
+/**
+ * Build verdict.executionContext: the requested configuration, the toolchain
+ * and per-model tool-schema identity from runtime-identity.mjs, and what each
+ * trial's native session log reports it actually ran with. Every field
+ * degrades to null/zero counts rather than failing the verdict.
+ */
+function buildExecutionContext({ recordsByVariant, nativeIndex, manifestResult, requested }) {
+  const observed = emptyObservedProvenance();
+  const byVariant = {};
+  for (const [variant, records] of Object.entries(recordsByVariant ?? {})) {
+    if (!records || records.length === 0) continue;
+    const variantObserved = emptyObservedProvenance();
+    for (const record of records) {
+      const trajectoryId = record.trajectory?.id;
+      const session = summarizeNativeSession(
+        trajectoryId ? nativeIndex?.get(trajectoryId) : null,
+      );
+      addObservedProvenance(observed, session);
+      addObservedProvenance(variantObserved, session);
+    }
+    byVariant[variant] = variantObserved;
+  }
+  const manifest = manifestResult?.manifest ?? null;
+  return {
+    schemaVersion: EXECUTION_CONTEXT_SCHEMA_VERSION,
+    requested: {
+      model: requested?.model ?? null,
+      judgeModel: requested?.judgeModel ?? null,
+      reasoningEffort: requested?.reasoningEffort ?? "default",
+      contextTier: requested?.contextTier ?? "default",
+    },
+    identityManifest: {
+      status: manifestResult?.status ?? "not_provided",
+      generatedAt: manifest?.generatedAt ?? null,
+      platform: manifest?.platform ?? null,
+    },
+    toolchain: manifest?.toolchain ?? null,
+    toolSchemas: manifest?.toolSchemas ?? null,
+    observed,
+    byVariant,
+    finishReason: {
+      available: false,
+      reason:
+        "The Copilot runtime emits assistant.usage (finish reason) as an ephemeral event that " +
+        "is not persisted to session logs; terminalPhases records how the last message ended",
+    },
+  };
+}
+
+function writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval, executionContext = null) {
   const results = {
-    schemaVersion: 3,
+    schemaVersion: 5,
     evalFile,
     model: opts.model,
     judgeModel: opts["judge-model"],
     timestamp: new Date().toISOString(),
     expectedEval,
-    verdicts: [verdict],
+    // Also stamp evalFile on the verdict so it survives downstream merges that
+    // concatenate verdicts from many results.json files (e.g. dashboard publish).
+    verdicts: [{ ...verdict, evalFile, ...(executionContext ? { executionContext } : {}) }],
   };
   const evalOutDir = join(outputRoot, identity.plugin, identity.skill);
   mkdirSync(evalOutDir, { recursive: true });
@@ -1412,6 +2787,7 @@ function main() {
 
   const expectedManifestProvided = Boolean(opts["expected-evals"]);
   const expectedEvals = loadExpectedEvalFiles(opts["expected-evals"]);
+  const replayContracts = loadReplayActivationContracts(opts["replay-activation-contract"]);
   const expectedSet = new Set(expectedEvals);
   const observedEvals = [...new Set([...baselineByEval.keys(), ...skilledByEval.keys()])].map(
     normalizeEvalFile,
@@ -1421,8 +2797,23 @@ function main() {
   // Include the declared manifest first so an eval missing from both variants
   // still receives an explicit invalid result instead of disappearing.
   const allEvals = [...new Set([...expectedEvals, ...observedEvals])].sort();
+  if (replayContracts && (Object.keys(replayContracts).length !== allEvals.length
+    || allEvals.some((evalFile) => !Object.hasOwn(replayContracts, evalFile)))) {
+    throw new Error("Replay activation contracts must cover every eval exactly");
+  }
 
   const workDir = mkdtempSync(join(tmpdir(), "vally-adapt-"));
+  // Provenance inputs are shared by every eval in this run. Executor-retry
+  // roots are searched after the experiment dir so recovered slots win.
+  const nativeIndex = indexNativeSessionLogs([runDir, ...(opts["session-log-root"] ?? [])]);
+  const manifestResult = loadExecutionManifest(opts["execution-context"]);
+  const requestedExecution = {
+    model: opts.model ?? null,
+    judgeModel: opts["judge-model"] ?? null,
+    reasoningEffort: opts["reasoning-effort"] || "default",
+    contextTier: opts["context-tier"] || "default",
+  };
+  console.log(`Indexed ${nativeIndex.size} native session log(s) for execution provenance`);
   let written = 0;
   let incomplete = 0;
   const invalidEvals = [];
@@ -1444,6 +2835,16 @@ function main() {
       const skilled = skilledByEval.get(evalFile) ?? [];
       const baseline = baselineByEval.get(evalFile) ?? [];
       const pluginRecs = pluginByEval.get(evalFile) ?? [];
+      const executionContext = buildExecutionContext({
+        recordsByVariant: {
+          [opts["baseline-variant"]]: baseline,
+          [opts["skilled-variant"]]: skilled,
+          [opts["plugin-variant"]]: pluginRecs,
+        },
+        nativeIndex,
+        manifestResult,
+        requested: requestedExecution,
+      });
 
       if (!expectedEval) {
         unexpectedEvals.push(evalFile);
@@ -1457,7 +2858,7 @@ function main() {
           message,
           { baselineRecords: 0, skilledRecords: 0, pluginRecords: pluginRecs.length },
         );
-        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval);
+        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval, executionContext);
         console.log(`\n${verdictSummaryLine(verdict)}\n  → ${outputPath}`);
         recordInvalidEval(evalFile, verdict);
         written++;
@@ -1473,7 +2874,7 @@ function main() {
           message,
           { baselineRecords: baseline.length, skilledRecords: 0, pluginRecords: pluginRecs.length },
         );
-        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval);
+        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval, executionContext);
         console.log(`\n${verdictSummaryLine(verdict)}\n  → ${outputPath}`);
         recordInvalidEval(evalFile, verdict);
         written++;
@@ -1489,12 +2890,44 @@ function main() {
           message,
           { baselineRecords: 0, skilledRecords: skilled.length, pluginRecords: pluginRecs.length },
         );
-        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval);
+        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval, executionContext);
         console.log(`\n${verdictSummaryLine(verdict)}\n  → ${outputPath}`);
         recordInvalidEval(evalFile, verdict);
         written++;
         incomplete++;
         continue;
+      }
+
+      let nonActivationStimuli;
+      try {
+        nonActivationStimuli = replayContracts
+          ? replayNonActivationStimuli(replayContracts, evalFile)
+          : readNonActivationStimuli(evalFile, opts["repo-root"]);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        const message = `${plugin}/${skill}: ${detail}`;
+        warn(message);
+        const verdict = invalidVerdict(
+          identity,
+          { code: "eval_spec_unreadable", phase: "adapter", kind: "permanent" },
+          message,
+          {
+            baselineRecords: baseline.length,
+            skilledRecords: skilled.length,
+            pluginRecords: pluginRecs.length,
+          },
+        );
+        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval, executionContext);
+        console.log(`\n${verdictSummaryLine(verdict)}\n  → ${outputPath}`);
+        recordInvalidEval(evalFile, verdict);
+        written++;
+        incomplete++;
+        continue;
+      }
+      if (replayContracts) {
+        assertReplayStimulusCoverage(
+          replayContracts, evalFile, baseline, skilled, { stimuli: [] }, nonActivationStimuli,
+        );
       }
 
       const baselineSlice = join(workDir, `${plugin}__${skill}__baseline.jsonl`);
@@ -1506,6 +2939,20 @@ function main() {
       let report;
       try {
         report = runCompareWithRetry(baselineSlice, skilledSlice, compareOut);
+        if (report) {
+          // A slice-level retry re-judges every trial, so a single unlucky judge
+          // session can stall twice and strand an otherwise-complete measurement.
+          // Re-judge only the still-errored transient slots, one slot at a time,
+          // from the executor trajectories already preserved in the slices above.
+          report = recoverTransientComparisonSlots(report, {
+            baselineRecords: baseline,
+            skilledRecords: skilled,
+            baselineVariant: opts["baseline-variant"],
+            skilledVariant: opts["skilled-variant"],
+            workDir,
+            filePrefix: `${plugin}__${skill}`,
+          });
+        }
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         const message = `${plugin}/${skill}: vally compare failed (${detail})`;
@@ -1516,7 +2963,7 @@ function main() {
           message,
           { baselineRecords: baseline.length, skilledRecords: skilled.length, pluginRecords: pluginRecs.length },
         );
-        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval);
+        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval, executionContext);
         console.log(`\n${verdictSummaryLine(verdict)}\n  → ${outputPath}`);
         recordInvalidEval(evalFile, verdict);
         written++;
@@ -1532,7 +2979,7 @@ function main() {
           message,
           { baselineRecords: baseline.length, skilledRecords: skilled.length, pluginRecords: pluginRecs.length },
         );
-        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval);
+        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval, executionContext);
         console.log(`\n${verdictSummaryLine(verdict)}\n  → ${outputPath}`);
         recordInvalidEval(evalFile, verdict);
         written++;
@@ -1543,6 +2990,11 @@ function main() {
         (report.unmatchedBaseline?.length ?? 0) + (report.unmatchedTreatment?.length ?? 0);
       if (unmatchedCount > 0) {
         warn(`${plugin}/${skill}: vally compare reported ${unmatchedCount} unmatched trajectory(s)`);
+      }
+      if (replayContracts) {
+        assertReplayStimulusCoverage(
+          replayContracts, evalFile, baseline, skilled, report, nonActivationStimuli,
+        );
       }
 
       const roles = {
@@ -1561,7 +3013,7 @@ function main() {
           report,
           identity,
           roles,
-          readNonActivationStimuli(evalFile, opts["repo-root"]),
+          nonActivationStimuli,
         );
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
@@ -1577,7 +3029,7 @@ function main() {
             pluginRecords: pluginRecs.length,
           },
         );
-        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval);
+        const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval, executionContext);
         console.log(`\n${verdictSummaryLine(verdict)}\n  → ${outputPath}`);
         recordInvalidEval(evalFile, verdict);
         written++;
@@ -1604,7 +3056,7 @@ function main() {
       if (opts.overfitting) {
         verdict.overfittingResult = overfittingMap.get(`${plugin}/${skill}`) ?? null;
       }
-      const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval);
+      const outputPath = writeVerdictResults(outputRoot, evalFile, identity, verdict, expectedEval, executionContext);
       written++;
       if (verdict.state === VERDICT_STATES.INVALID_INCONCLUSIVE) {
         recordInvalidEval(evalFile, verdict);
@@ -1656,8 +3108,23 @@ if (isMain) {
 }
 
 export {
+  loadReplayActivationContracts,
+  replayNonActivationStimuli,
+  assertReplayStimulusCoverage,
   roleFromRecords,
   roleToDashboard,
+  continuedAfterSkillActivation,
+  postActivationFromRecords,
+  postActivationOutcome,
+  firstToolAfterSkillActivation,
+  stimulusWorkKind,
+  failureClassesFromRecords,
+  activationDiagnostics,
+  sumFailureClasses,
+  indexNativeSessionLogs,
+  summarizeNativeSession,
+  buildExecutionContext,
+  loadExecutionManifest,
   groupByStimulus,
   stimulusOf,
   comparisonToVerdict,
@@ -1666,9 +3133,14 @@ export {
   splitVallyCommand,
   signTestPValue,
   trialDirection,
+  classifyNoChangeEvidence,
   classifyComparisonError,
   mergeComparisonReports,
+  recoverTransientComparisonSlots,
+  transientComparisonSlots,
+  MAX_TARGETED_COMPARISON_SLOTS,
   loadExpectedEvalFiles,
+  normalizeEvalFile,
   VERDICT_STATES,
   MIN_CREDIBLE_STIMULI,
   MIN_PRACTICAL_NET_WIN,
