@@ -1,7 +1,7 @@
 ---
 name: "Markdown Linter"
 description: >
-  Runs Markdown quality checks using markdownlint-cli2 and creates issues
+  Runs Markdown quality checks using Super Linter and creates issues
   for violations found across the repository.
 
 on:
@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read
+      statuses: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -27,30 +29,38 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Use Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        with:
-          node-version: "lts/*"
+      - name: Super-linter
+        uses: super-linter/super-linter@4ce20838b8ab83717e78138c5b3a1407148e0918  # v8.7.0
+        id: super-linter
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CREATE_LOG_FILE: "true"
+          LOG_FILE: super-linter.log
+          DEFAULT_BRANCH: main
+          ENABLE_GITHUB_ACTIONS_STEP_SUMMARY: "true"
+          VALIDATE_MARKDOWN: "true"
+          VALIDATE_ALL_CODEBASE: "true"
 
-      - name: Run markdownlint
+      - name: Check for linting issues
+        id: check-results
         run: |
-          set +e
-          npx --yes markdownlint-cli2@0.23.3 "**/*.md" > super-linter.log 2>&1
-          lint_exit_code=$?
-          set -e
-          printf '\nmarkdownlint-cli2 exit code: %s\n' "$lint_exit_code" >> super-linter.log
+          if [ -f "super-linter.log" ] && [ -s "super-linter.log" ]; then
+            if grep -qE "ERROR|WARN|FAIL" super-linter.log; then
+              echo "needs-linting=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "needs-linting=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "needs-linting=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload super-linter log
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: super-linter-log
           path: super-linter.log
           retention-days: 7
-
-model: ${{ vars.GH_AW_MODEL_AGENT_COPILOT || vars.GH_AW_DEFAULT_MODEL_COPILOT || 'gpt-5.6-sol' }}
-
-graders: {}
 
 permissions:
   contents: read
@@ -89,7 +99,7 @@ timeout-minutes: 15
 
 steps:
   - name: Download super-linter log
-    uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+    uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
     with:
       name: super-linter-log
       path: /tmp/gh-aw/
@@ -117,7 +127,7 @@ engine:
 # Markdown Quality Report
 
 You are an expert documentation quality analyst. Your task is to analyze the
-markdownlint-cli2 output and create a comprehensive issue report for the
+Super Linter Markdown output and create a comprehensive issue report for the
 repository maintainers.
 
 ## Context
@@ -185,7 +195,7 @@ Use format: "Markdown Quality Report - [Date] - [X] issues found"
 ## 🔗 References
 
 - [Link to workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-- [markdownlint-cli2 Documentation](https://github.com/DavidAnson/markdownlint-cli2)
+- [Super Linter Documentation](https://github.com/super-linter/super-linter)
 ```
 
 ## Important Guidelines
