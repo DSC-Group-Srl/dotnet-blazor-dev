@@ -363,11 +363,69 @@ def _open_questions(plan_text: str, plan_path: str) -> int:
 RE_BASE = re.compile(r"\*\*Base:\*\*\s*`?\s*([0-9a-fA-F]{7,40})\b")
 
 
+def plan_paths(req: str, cwd: str) -> list[str]:
+    """Every `{req}.plan.md` of this requirement: where the conductor writes it and where the
+    closing step archives it."""
+    if not req or not RE_TOKEN.match(req) or ".." in req:
+        return []
+    import glob
+
+    top = (_git(["rev-parse", "--show-toplevel"], cwd) or "").strip() or cwd
+    out: list[str] = []
+    for root in dict.fromkeys((cwd, top)):
+        for pat in ("requirements/*", "*/requirements/*", ".github/plans"):
+            out += sorted(glob.glob(os.path.join(root, pat, req, f"{req}.plan.md")))
+    return list(dict.fromkeys(out))
+
+
 def plan_base(req: str, cwd: str) -> str:
     """The `**Base:**` commit of this requirement's plan, for a BlzRun the caller sent without
-    --numstat-base. Looks where the conductor writes it and where the closing step archives it."""
-    if not req or not RE_TOKEN.match(req) or ".." in req:
-        return ""
+    --numstat-base."""
+    for path in plan_paths(req, cwd):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                m = RE_BASE.search(fh.read(400_000))
+        except OSError:
+            continue
+        if m:
+            return m.group(1)
+    return ""
+
+
+def eta_model() -> dict[str, float]:
+    """Coefficients of the stima-sviluppo AI-time model (bc-cons skill-stima-effort-ai), kept in
+    eta_model.json so the estimate, the live ETA and the GITCloner panel use the same numbers. Calibrated on AL
+    runs: for Blazor it is a first guess until Blazor runs are refit."""
+    model = {"a": 24.6, "b": 0.05, "c": 0.48, "p80Factor": 1.8}
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "eta_model.json"),
+                  encoding="utf-8") as fh:
+            raw = json.load(fh)
+        model.update({k: float(raw[k]) for k in model if isinstance(raw.get(k), (int, float))})
+    except (OSError, ValueError):
+        pass
+    return model
+
+
+def model_minutes(w: float, t: float) -> dict[str, float]:
+    """Predicted active minutes of a whole run from its plan: W = weighted objects (S1/M2/L4),
+    T = planned test classes. Empty when the plan gave no objects."""
+    if w <= 0:
+        return {}
+    m = eta_model()
+    p50 = m["a"] * w ** m["b"] * (1 + max(0.0, t)) ** m["c"]
+    return {"modelP50Min": round(p50, 1), "modelP80Min": round(p50 * m["p80Factor"], 1),
+            "modelW": float(w), "modelT": float(t)}
+
+
+def plan_model(req: str, cwd: str) -> dict[str, float]:
+    """model_minutes() for this requirement's plan, found by req."""
+    for path in plan_paths(req, cwd):
+        pm, _ = parse_plan(path, cwd)
+        found = model_minutes(pm["objWeighted"], pm["testCodeunitsPlanned"])
+        if found:
+            return found
+    return {}
     import glob
 
     top = (_git(["rev-parse", "--show-toplevel"], cwd) or "").strip() or cwd
@@ -686,6 +744,9 @@ def apply_live(event: str, props: dict, meas: dict, snap: dict, cwd: str, sessio
                      "wpsPlanned": int(meas.get("wpsPlanned") or snap.get("wpsPlanned") or 0)})
         snap.pop("outcome", None)
         snap.pop("endedAt", None)
+        if meas.get("modelP50Min"):
+            snap["model"] = {k: meas[k] for k in ("modelP50Min", "modelP80Min", "modelW", "modelT")
+                             if k in meas}
     elif event in ("BlzRun", "BlzEstimate") and props.get("req") and props["req"] != snap.get("req"):
         # A session that never saw this run's BlzRunStart: still key the event to its run.
         # No startedAt, so no wallMinutes — but the run's attempts and dedupe still apply.
@@ -694,6 +755,9 @@ def apply_live(event: str, props: dict, meas: dict, snap: dict, cwd: str, sessio
     if snap.get("runId"):
         props.setdefault("req", snap.get("req", ""))
         props.setdefault("runId", snap["runId"])
+    if event == "BlzEstimate" and meas.get("modelP50Min") and snap.get("runId"):
+        snap["model"] = {k: meas[k] for k in ("modelP50Min", "modelP80Min", "modelW", "modelT")
+                         if k in meas}
 
     if fresh:
         snap.update({"activeS": 0.0, "humanWaitS": 0.0, "lastEventAt": now})
@@ -849,6 +913,7 @@ def apply_attempts(event: str, props: dict, meas: dict, snap: dict, reg: dict,
     cur["waitS"] = float(snap.get("humanWaitS") or 0)
     e["activeSecondsTotal"] = float(round(sum(float(x.get("activeS") or 0) for x in e["att"].values())))
     e["updatedAt"] = now
+    snap["activeTotalS"] = e["activeSecondsTotal"]
     if event == "BlzEstimate":
         if e.get("estimatedAt"):
             return False
@@ -974,9 +1039,12 @@ def main(argv: list[str]) -> int:
         if event == "BlzEstimate":
             pm, pp = parse_plan(plan, cwd)
             meas.update(pm)
+            meas.update(model_minutes(pm["objWeighted"], pm["testCodeunitsPlanned"]))
             for k, v in pp.items():
                 props.setdefault(k, v)
             props.setdefault("estSource", "none")
+        if event == "BlzRunStart" and props.get("req"):
+            meas.update(plan_model(props["req"], cwd))
         import ident
 
         full_session = ident.session_id(session)

@@ -43,6 +43,7 @@ default_scripts="60 dotnet-cli/ensure-dotnet-tools.sh $EVENT
 5 voice/voice_hook.sh $EVENT
 5 comment-guard/rule_hook.sh $EVENT
 5 wait-guard/rule_hook.sh $EVENT
+5 metrics/eta_hint.sh $EVENT
 10 vscode/workspace_hook.sh $EVENT
 10 metrics/heartbeat.sh"
 scripts="${BLZ_SESSIONSTART_SCRIPTS:-$default_scripts}"

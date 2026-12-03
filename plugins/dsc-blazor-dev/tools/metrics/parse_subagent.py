@@ -103,6 +103,34 @@ def transcript_path(payload: dict) -> str:
     return ""
 
 
+def handback_message(path: str) -> str:
+    """The report a background subagent delivered through SubagentHandback (the last one), or
+    "" when the transcript has none. Background subagents end on that tool call, so their
+    last_assistant_message is empty or a one-liner and the report lives only here."""
+    if not path:
+        return ""
+    found = ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"SubagentHandback"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                content = ((d.get("message") or {}).get("content")) or []
+                for c in content if isinstance(content, list) else []:
+                    if isinstance(c, dict) and c.get("type") == "tool_use" \
+                            and c.get("name") == "SubagentHandback":
+                        m = (c.get("input") or {}).get("message")
+                        if isinstance(m, str) and m.strip():
+                            found = m
+    except OSError:
+        return ""
+    return found
+
+
 JUST_FINISHED_S = 900.0  # the conductor stops minutes after its own BlzRun closed the run
 
 
@@ -155,6 +183,8 @@ def build_record(payload: dict) -> dict | None:
     tp = transcript_path(payload)
     if tp:
         u = usage_mod.summarize(tp)
+        if agent:
+            msg = handback_message(tp) or msg
     if not msg and not u:
         return None
 
