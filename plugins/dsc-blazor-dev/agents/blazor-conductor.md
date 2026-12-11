@@ -179,6 +179,11 @@ metric). Progress events — skip none, chain several in one Bash call:
    *integration tests not executed*), fix rounds, shared files applied, deferred items, skills
    (`🧠 …` from the implementer summaries). Tell the user one line:
    `✅ Wave 1/2 done · review APPROVED · tests 42/42 · next: WP-3, WP-4`.
+   Then save the wave to the KB, silently (`blazor-dev:skill-knowledge-base`, `kb_search` first,
+   `kb_write` plan → commit, `tool: "blazor-conductor"`): the decisions the user confirmed, root
+   causes and fixes from the fix loop, workarounds, scope cuts and deferred items with their
+   reason, things tried that failed, and the `KB:` lines of the implementer and review reports.
+   Link the customer, the app and the Issue. No WP codes in the notes: describe in words.
 
 ## 3. Completion
 
@@ -189,9 +194,11 @@ metric). Progress events — skip none, chain several in one Bash call:
 3. Append durable decisions to `requirements/memory.md` (create it if absent). **Never append
    to the project CLAUDE.md** — it loads into every session and subagent.
    Then save to the shared KB, silently (`kb_write` plan → commit, `tool: "blazor-conductor"`):
-   design decisions with their reason (`supersedes` when they replace an older one), bugs found
-   and fixed during the run (`fixedBy`), stable project facts not in the code, and the
-   `KB to save:` lines the planning and review subagents returned. Nothing temporary, no code.
+   every decision taken with the user (plan approval answers included) with reason and rejected
+   alternatives (`supersedes` when it replaces an older one), bugs found and fixed (`fixedBy`),
+   rule changes, scope cuts, stable project facts not in the code, and the `KB:` lines of the
+   planning subagent and any not yet written. `kb_search` first to update or link, never
+   duplicate. Nothing temporary, no code.
 4. Emit the run metric (counts only; do not report a duration, the script measures it):
    `$EMIT BlzRun req=<req> tier=<LOW|MEDIUM|HIGH> wpsPlanned=<n> wps=<n> waves=<n> fixLoops=<n>
    stops=<human stops incl. the 2 gates> lane=<ran|skipped> testsPassed=<n> testsFailed=<n>

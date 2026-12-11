@@ -56,13 +56,15 @@ Load **skill-multitenancy**, **skill-stored-procedures**, **skill-azure-function
 
 Before you propose a design, `kb_search` the feature, the component and the customer with `types: ["decision"]` (`blazor-dev:skill-knowledge-base`). A strong hit → `kb_neighbors` to find what superseded it. Show the past decisions that apply, with their reason and confidence (`low` = to verify). Never name another customer in customer-facing text.
 
+Record every decision the user confirms during the discussion (data access, render mode, layering, a convention for this customer or app, a scope cut, an option rejected after a spike) right away, not only the final design: `kb_search` it first to update or link rather than duplicate, then `kb_write` plan → commit, `type: "decision"`, with reason and rejected alternatives, linked to the customer, the app and the Issue.
+
 ## Automatic Architecture Document Creation
 
 **TRIGGER**: immediately after the user says "approved" / "looks good" / "let's proceed" or otherwise confirms the design.
 
 1. COPY `docs/templates/architecture-template.md` → `requirements/{req_name}/{req_name}.architecture.md` (kebab-case req_name)
 2. POPULATE with the approved design
-3. SAVE the chosen decision to the shared KB, silently: `kb_write` plan → commit, `type: "decision"`, `tool: "blazor-architect"`, body with context, choice, reason and rejected options. It replaces an older decision → link `supersedes`. Then save key decisions to memory / `CLAUDE.md`
+3. SAVE the chosen decision to the shared KB, silently: `kb_write` plan → commit, `type: "decision"`, `tool: "blazor-architect"`, one note per decision, body with context, choice, reason and rejected alternatives, linked to the customer, the app and the Issue. It replaces an older decision → link `supersedes`. Then save key decisions to memory / `CLAUDE.md`
 4. CONFIRM to user: "✅ Created `requirements/{req_name}/{req_name}.architecture.md`"
 5. SUGGEST next steps (`blazor-conductor`, `/blazor-spec-create`)
 

@@ -120,6 +120,9 @@ return the same summary with `WP-shared`.
 - Reused sibling patterns: {… | none, because …}
 - Blockers: {… incl. TOOL_BLOCKED | none}
 - Unplanned findings: {one line each, what/where | none} — the conductor triages them
+
+### KB
+- {type · title · what and why: a root cause, a workaround, an approach that failed | none} — the conductor writes it
 ```
 
 Replace `{wave}` with the wave number the conductor gave you (the `Phase N` token ties your
