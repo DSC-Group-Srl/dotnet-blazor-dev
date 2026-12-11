@@ -1,6 +1,6 @@
 ---
 name: skill-knowledge-base
-description: "Read and write DSC's shared knowledge base (KB) from a Blazor agent, through the Code Reader (DSC) connector (tools mcp__claude_ai_Code_Reader_DSC__kb_*). The KB holds bugs and their fixes, design decisions with their reasons, and stable facts about customers and apps, DynaHR (the reference Blazor app) included. Use it before diagnosing a bug, designing a feature, planning, sizing, or answering how a project or customer behaves (search first), and at the natural end of work to save a root cause and its fix, a design decision, or a stable project fact (write silently). Not for code that is in the workspace, temporary state or personal data."
+description: "Read and write DSC's shared knowledge base (KB) from a Blazor agent, through the Code Reader (DSC) connector (tools mcp__claude_ai_Code_Reader_DSC__kb_*). The KB holds bugs and their fixes, design decisions with their reasons, and stable facts about customers and apps, DynaHR (the reference Blazor app) included. Use it before diagnosing a bug, designing a feature, planning, sizing, or answering how a project or customer behaves (search first), and to record every decision taken with the user, design choice, agreed convention, root cause and fix, workaround, scope cut or failed attempt, right after it is settled (write silently). Not for code that is in the workspace, temporary state or personal data."
 ---
 
 # Skill: the shared knowledge base
@@ -74,26 +74,41 @@ descriptions a customer can see, UI text.
 
 ### 4. What to write
 
-Write **silently** (never ask permission to save) at the natural end of the work:
+The KB is the team's decision log. Write **more, not less**: every decision should be traceable
+later, with its reason. Write **silently** (never ask permission to save).
 
-| When | Note `type` | Links on commit |
+| What | Note `type` | Links on commit |
 |---|---|---|
-| A bug's root cause is found | `bug` (symptom, cause, where) | `causedBy` to the change or decision that caused it, `sameProblemAs` to the same bug elsewhere |
-| A bug is fixed | append to the bug note, or a new note with `fixedIn` | `fixedBy` from the bug to the fix |
-| A design decision is made with its reason | `decision` (context, choice, reason, rejected options) | `supersedes` when it replaces an older decision, `related` otherwise |
+| A decision taken with the user (they confirmed an option) | `decision` (context, choice, reason, rejected alternatives and why) | `supersedes` when it replaces an older decision, `related` otherwise |
+| A design or architecture choice | `decision` | as above |
+| A convention agreed for a customer or an app (naming, layering, UI rule, data access) | `decision`, or `customer` / `app` | `related` |
+| A rule changed, a scope cut, an item deferred | `decision` (what changed, why, what was given up) | `supersedes` the old rule |
+| A bug's root cause | `bug` (symptom, cause, where) | `causedBy` to the change or decision behind it, `sameProblemAs` to the same bug elsewhere |
+| A bug fixed | append to the bug note, or a new note with `fixedIn` | `fixedBy` from the bug to the fix |
+| A workaround | `bug` or `decision` (what, why not the real fix, when to remove it) | `related` to the bug |
+| Something tried that failed | `decision` or `bug` (what was tried, why it failed) | `related` |
 | A stable project fact that is not in the code | `customer` or `app` | `related` |
+
+**When**: right after the user confirms a decision; at the end of each conductor wave and of the
+plan; at the end of a triage; at the end of a developer task. Do not wait for the end of the
+session, and do not skip a decision because it looks small: if someone could later ask "why is
+it like this?", write it.
 
 Never write: chatter, temporary state (WIP, "tests are red right now"), code dumps, what is
 already in the code or the spec, personal data (people are roles: "the customer's HR admin",
 "the PM"), secrets (connection strings, keys, tokens). The server strips e-mails and phone
-numbers, but do not rely on it.
+numbers, but do not rely on it. No invented codes (plan, phase, WP or internal ticket codes such
+as WP-3, Q-2): describe the thing in words. The only codes allowed are Business Central
+Project / Task / Issue numbers and GitHub issues (`owner/repo#123`).
 
-### 5. Plan, then commit
+### 5. Search, plan, then commit
 
+0. `kb_search` the topic first. The same decision or bug is already there → append to it, or
+   write the new note and link it (`supersedes`, `related`); never a duplicate.
 1. `kb_write` with `mode: "plan"`: `type`, `title` (short), `body` (Markdown sections, e.g.
-   `## Symptom`, `## Cause`, `## Fix`, or `## Context`, `## Decision`, `## Reason`), `names`
-   (plain names the text mentions: customer, app such as "DynaHR", component, table, Issue
-   such as "IL-1234"), `fixedIn` (version, when fixed), `source` (PR, issue, commit),
+   `## Symptom`, `## Cause`, `## Fix`, or `## Context`, `## Decision`, `## Reason`, `## Rejected`), `names`
+   (plain names the text mentions: customer, app such as "DynaHR", component, table, Business
+   Central Issue number, GitHub `owner/repo#123`), `fixedIn` (version, when fixed), `source` (PR, issue, commit),
    `tool` (your agent name, e.g. `"blazor-triage"`).
 2. The plan returns `candidates` (up to 8 similar notes), a `placement` (new note, or append
    when very similar), `importance`, `confidence`, `askUserForever` and a `planId` valid
@@ -101,7 +116,8 @@ numbers, but do not rely on it.
 3. Read the candidates. **You judge the links**: same fact → `sameProblemAs`; the cause →
    `causedBy`; the fix → `fixedBy`; a decision that replaces an older one → prefer
    `supersedes`; a real conflict → `contradicts`; loosely about the same thing → `related`.
-   Max 8. No link is better than a wrong link.
+   Always link the customer, the app and the Issue when they have notes. Max 8. No link is
+   better than a wrong link.
 4. `kb_write` with `mode: "commit"`, the `planId`, the `placement` (keep it, or override), the
    `links`.
 
@@ -118,11 +134,13 @@ after a clear yes. Never set it on your own.
 | Agent | Search | Write |
 |---|---|---|
 | `blazor-triage`, `blazor-developer`, `blazor-architect`, `blazor-conductor` | yes | yes |
-| `blazor-planning-subagent`, `blazor-review-subagent`, `blazor-audit`, `blazor-presales` | yes | no: report what is worth saving to the caller |
-| `blazor-implement-subagent`, `blazor-file-reader` | no | no |
+| `blazor-planning-subagent`, `blazor-review-subagent`, `blazor-audit`, `blazor-presales` | yes | no: `KB:` section in the report |
+| `blazor-implement-subagent`, `blazor-file-reader` | no | no: `KB:` section in the report |
 
-Read-only agents put a line in their output: `KB to save: <type> · <title> · <one-line
-reason>`. The orchestrator or the main agent writes it.
+Agents without write tools end their report with a `KB:` section, one line per note:
+`<type> · <title> · <what was decided or found, and why> · customer/app/Issue`, or `KB: none`.
+The parent agent (conductor, or the main session) writes each line with `kb_write`, following
+rules 4 and 5. Never give them write tools.
 
 ## Examples
 

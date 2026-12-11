@@ -96,7 +96,7 @@ at the same time; never build, test or publish there.
 
 Every issue names its WP, so the conductor can send only that WP to the fix loop. CRITICAL
 (tenant-isolation break, secret in Client code) → FAILED or NEEDS_REVISION, never APPROVED.
-You may `kb_search` a component or a symptom for known bugs and decisions (`blazor-dev:skill-knowledge-base`); cite the note name and confidence. You do not write to the KB: add `KB to save: <type> · <title> · <reason>` lines under Recommendations for the conductor.
+You may `kb_search` a component or a symptom for known bugs and decisions (`blazor-dev:skill-knowledge-base`); cite the note name and confidence. You do not write to the KB: end the review with a `KB:` section, one line per note (`<type> · <title> · what and why · customer/app/Issue`: root causes, conventions enforced, accepted deviations), or `KB: none`. The conductor writes them.
 
 Do not implement fixes. Return the review to the conductor and stop.
 

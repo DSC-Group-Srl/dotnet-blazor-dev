@@ -37,3 +37,5 @@ READ: <path> offset=<n> limit=<m>; <path> offset=<n> limit=<m>
 - If something is not in the files, say `- not found: <what>` — do not guess.
 - No judgments ("this is buggy", "should be async"), no fixes, no summaries of code you did
   not read. Correctness verdicts belong to the caller.
+- A decision or convention written in the files (a comment, an ADR) that the caller did not ask
+  about but is worth keeping → one last line `KB: <type> · <title> · what · where`. Otherwise none.

@@ -139,8 +139,10 @@ If the build fails for a reason that isn't obvious from the compiler output (sta
 **Runtime iteration (HITL hand-off by default)**: local `dotnet run`/hot-reload is fine to run yourself for a scratch check; publishing to a shared Azure environment is a human/CI step.
 
 ### 5b. Save to the KB
-At the natural end of the work, silently (`kb_write` plan → commit, `tool: "blazor-developer"`):
+At the end of every task, and right after the user confirms a decision, silently (`kb_search` first to update or link, then `kb_write` plan → commit, `tool: "blazor-developer"`; link the customer, the app and the Issue):
 - **A bug fixed**: append the fix to the bug note (from triage or the search), with `fixedIn` and the PR or commit as `source`, and a `fixedBy` link. No note yet → write the `bug` note with symptom, cause and fix.
+- **A decision taken with the user** (an approach, a convention for this customer or app, a scope cut) → a `decision` note with reason and rejected alternatives.
+- **A workaround, or something tried that failed** → note what and why.
 - **A stable project fact you learned that is not in the code** → a `customer` or `app` note.
 Never save temporary state, code, personal data or secrets.
 
