@@ -92,10 +92,10 @@ WSW="$(winpath "$WS")"
 cd "$WS" || exit 1
 pre "conductor-guard deny (blazor-conductor writes .cs)" DENY \
   '{"session_id":"s1","agent_type":"blazor-conductor","agent_id":"x","tool_name":"Write","tool_input":{"file_path":"C:\\app\\src\\A.cs","content":"x"}}' \
-  "blazor-conductor is an orchestrator"
+  "blazor-conductor coordina soltanto"
 pre "main-thread-guard deny (main thread writes .razor)" DENY \
   '{"session_id":"s2","tool_name":"Write","tool_input":{"file_path":"C:\\app\\src\\Pages\\A.razor","content":"x"}}' \
-  "the main thread does not write .cs/.razor/.cshtml files"
+  "il thread principale non scrive file .cs/.razor/.cshtml"
 pre "main-thread-guard fast path stays silent" SILENT \
   '{"session_id":"s3","tool_name":"Edit","tool_input":{"file_path":"/a/b.cs","old_string":"/// tpyo","new_string":"/// typo"}}'
 CG_JSON='{"session_id":"s9","agent_type":"blazor-dev:blazor-developer","agent_id":"z","tool_name":"Edit","tool_input":{"file_path":"/a/b.cs","old_string":"x = 1;","new_string":"// set x\nx = 2;"}}'
@@ -109,10 +109,10 @@ else
 fi
 pre "comment-guard: an edit that only adds a comment is denied once, nothing to retry" DENY \
   '{"session_id":"s9","agent_type":"blazor-dev:blazor-developer","agent_id":"z","tool_name":"Edit","tool_input":{"file_path":"/a/b.cs","old_string":"x = 1;","new_string":"// set x\nx = 1;"}}' \
-  "only added a forbidden comment"
+  "aggiungeva solo un commento vietato"
 pre "conductor-guard matches the plugin-prefixed agent type" DENY \
   '{"session_id":"s1b","agent_type":"blazor-dev:blazor-conductor","agent_id":"x","tool_name":"Write","tool_input":{"file_path":"C:\\app\\src\\A.cs","content":"x"}}' \
-  "blazor-conductor is an orchestrator"
+  "blazor-conductor coordina soltanto"
 pre "subagent Edit of .cs is allowed" SILENT \
   '{"session_id":"s4","agent_type":"blazor-dev:blazor-developer","agent_id":"y","tool_name":"Edit","tool_input":{"file_path":"/a/b.cs","old_string":"a","new_string":"b"}}'
 pre "main thread Write of .md is allowed" SILENT \
@@ -399,7 +399,7 @@ fi
 pre "wait guard: a plain git status is silent" SILENT "$(shellcall Bash 'git status')"
 export DSC_WAIT_GUARD_DIR="$WGA"
 pre "wait guard denies a Monitor while a wait is armed" DENY \
-  '{"hook_event_name":"PreToolUse","session_id":"wg1","tool_name":"Monitor","tool_input":{}}' "wasted turn"
+  '{"hook_event_name":"PreToolUse","session_id":"wg1","tool_name":"Monitor","tool_input":{}}' "turno sprecato"
 WGO="$T/wait-guard-other"; mkdir -p "$WGO"
 printf '{"armed_at": %s, "prompt_id": ""}' "$(date +%s)" > "$WGO/someone-else.json"
 export DSC_WAIT_GUARD_DIR="$WGO"
