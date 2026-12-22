@@ -163,7 +163,7 @@ def _props(rec: dict) -> dict[str, str]:
         out["deviationsDeclared"] = "|".join(rec["deviations_declared"])
     if rec.get("projectHash"):
         out["projectHash"] = str(rec["projectHash"])
-    for k in ("req", "runId"):  # the conductor run the phase belongs to (schema 3)
+    for k in ("req", "runId", "agentRun"):  # the conductor run the phase belongs to (schema 3)
         if rec.get(k):
             out[k] = str(rec[k])
     for k, v in (rec.get("ident") or {}).items():
@@ -193,6 +193,8 @@ def _measurements(rec: dict) -> dict[str, float]:
         "findingsMajor": f.get("major"),
         "findingsMinor": f.get("minor"),
         "attempt": rec.get("attempt"),
+        "agentStop": rec.get("stop"),
+        "cumTokensTotal": rec.get("cumTokens"),
     }
     out = {k: float(v) for k, v in src.items() if isinstance(v, (int, float))}
     if rec.get("usage"):

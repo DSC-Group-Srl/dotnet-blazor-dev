@@ -1,7 +1,7 @@
 # blazor-dev metrics on Azure Application Insights
 
 One Application Insights resource receives the events the hooks emit from every developer
-machine: `BlzPhase` (one per finished subagent: tokens, turns, seconds, tools, builds, reads,
+machine: `BlzPhase` (one per stop of a subagent, joined by `agentRun`; the numbers add up: tokens, turns, seconds, tools, builds, reads,
 review verdict), `BlzSession` (the whole session, subagents included, and tokens per changed
 line of C#/Razor when a conductor run finished), `BlzRunStart` / `BlzRun` (blazor-conductor),
 `BlzRead` and `BlzHook` (the guards), `BlzAlive` and `BlzHeartbeat` (plugin version per machine).

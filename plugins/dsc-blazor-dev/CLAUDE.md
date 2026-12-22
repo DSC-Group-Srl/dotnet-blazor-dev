@@ -247,7 +247,12 @@ agent looks there before saying a file or project does not exist. Kill switch
 
 `SubagentStop` (`tools/metrics/capture_subagent.sh` → `parse_subagent.py`) records every
 finished subagent: tokens incl. cache, turns, wall-clock, tools by name, builds (`dotnet
-build`), test runs, whole vs ranged reads, skills, the review verdict. `SessionEnd`
+build`), test runs, whole vs ranged reads, skills, the review verdict. One row is one stop of an agent, not one agent: `agentRun` (a hash) joins the stops,
+`agentStop` numbers them, the `u*` numbers cover that stop alone and add up, and `cumTokensTotal`
+is the agent's total so far. Before 2.16 every stop repeated the whole total, so sums over older
+rows are too high. blazor-conductor stopping while its own background tasks still run is
+active time; `gate=autostop` opens the human wait only when none is running.
+`SessionEnd`
 (`session_end.py`) records the whole session and, when a conductor run finished, tokens per
 changed line of C#/Razor. `emit.py` is the script-side door (`BlzRunStart`, `BlzEstimate`,
 `BlzWave`, `BlzWp`, `BlzGate`, `BlzRun` from blazor-conductor; `BlzRead`, `BlzHook` from the
