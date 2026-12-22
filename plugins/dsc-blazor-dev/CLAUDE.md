@@ -169,6 +169,11 @@ installed next to `bc-dev`. `tools/hooks/lib.sh` holds the tests the hooks share
 
 ## Guards
 
+**Hook text the user sees is in Italian.** Every `permissionDecisionReason` (ask and deny) and any
+`systemMessage` is written in Italian, simple words, with commands, paths, tool names and spec headings
+left as they are: Claude Code shows it to the developer. `additionalContext` is read by the agent only
+and stays in English; the voice hook tells the agent to relay it in Italian. Tests check the Italian text.
+
 - **conductor-guard**: `blazor-conductor` (also as `blazor-dev:blazor-conductor`) cannot Write/Edit
   `.cs`/`.razor`/`.cshtml`.
 - **main-thread-guard** (initialized projects): the main thread cannot Write/Edit those files

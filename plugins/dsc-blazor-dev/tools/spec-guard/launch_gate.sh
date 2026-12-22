@@ -21,7 +21,7 @@ for c in python3 python py; do
   "$c" -c '' >/dev/null 2>&1 || continue
   out="$(printf '%s' "$INPUT" | "$c" "$here/spec_guard.py" gate --plugin blz 2>/dev/null)"; rc=$?
   if [ -z "$out" ] && [ "$rc" -ne 0 ]; then
-    out='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"Blazor spec gate: the spec check failed to run, so the spec was not checked. Decide whether the launch may go ahead."}}'
+    out='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"Blazor spec gate: il controllo della spec non è partito, quindi la spec non è stata controllata. Decidi tu se il lancio può partire."}}'
   fi
   [ -n "$out" ] && printf '%s\n' "$out"
   exit 0

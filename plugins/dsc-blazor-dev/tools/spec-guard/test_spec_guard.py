@@ -455,11 +455,11 @@ def test_polarity():
     check("polarity gate: 'left out?' + 'Yes, exclude it' is an exclusion", out == "", out)
     put_spec(repo, spec_text(excluded="| Excel export | user decision | A-2 |\n"))
     out = gate(repo, CONDUCTOR, "Run the plan. BC Issue: 4821")
-    check("polarity gate: 'left out?' + 'No, keep it' denied", is_deny(out) and "does not exclude" in out, out)
+    check("polarity gate: 'left out?' + 'No, keep it' denied", is_deny(out) and "dell'utente non la esclude" in out, out)
     put_spec(repo, spec_text(excluded="| CSV export | user decision | A-3 |\n"))
     out = gate(repo, CONDUCTOR, "Run the plan. BC Issue: 4821")
     check("polarity gate: unclear answer denied, asks again with Include it / Exclude it",
-          is_deny(out) and "does not clearly exclude" in out and "Include it" in out and "Exclude it" in out, out)
+          is_deny(out) and "non la esclude in modo chiaro" in out and "Includi" in out and "Escludi" in out, out)
     shutil.rmtree(repo, ignore_errors=True)
 
 
@@ -523,12 +523,12 @@ def test_gate():
 
     put_spec(repo, spec_text(excluded="| Currency conversion | user decision | A-1 |\n"))
     out = gate(repo, CONDUCTOR, "Run the plan. BC Issue: 4821")
-    check("gate: Excluded row whose answer is about something else denied", is_deny(out) and "not about this part" in out, out)
+    check("gate: Excluded row whose answer is about something else denied", is_deny(out) and "non riguarda questa parte" in out, out)
 
     put_spec(repo, spec_text(excluded="| Automatic pick posting | user decision | A-3 |\n"))
     out = gate(repo, CONDUCTOR, "Run the plan. BC Issue: 4821")
     check("gate: Excluded row citing an answer that says include ('Yes, it must be included') denied",
-          is_deny(out) and "does not exclude" in out, out)
+          is_deny(out) and "dell'utente non la esclude" in out, out)
 
     put_spec(repo, spec_text(excluded="| PDF export | user decision | A-2 |\n| Esportazione Excel | utente | A-4 |\n"))
     out = gate(repo, CONDUCTOR, "Run the plan. BC Issue: 4821")
@@ -559,7 +559,7 @@ def test_gate():
     check("gate: other agents pass", out == "", out)
 
     out = gate(repo, CONDUCTOR, "Run the plan. BC Issue: 4821", extra={"SPEC_GUARD_TEST_CRASH": "1"})
-    check("gate: internal error asks (never a silent allow)", is_ask(out) and "failed" in out, out)
+    check("gate: internal error asks (never a silent allow)", is_ask(out) and "fallito" in out, out)
     shutil.rmtree(repo, ignore_errors=True)
 
 
@@ -652,7 +652,7 @@ def test_run_guard():
     put_spec(repo, spec_text(issue=False, questions="| Q-01 | Dead-letter queue? | Storage | Yes | A-1 |\n"))
     put_answers(repo, [{"ref": "A-1", "question": "Dead-letter queue?", "answer": "Yes"}])
     out = script(RUN_GUARD, task_payload(repo, CONDUCTOR, "Run the plan"), repo, extra)
-    check("run_guard: complete spec without BC Issue still asks for the Issue", is_deny(out) and "Business Central Issue" in out, out)
+    check("run_guard: complete spec without BC Issue still asks for the Issue", is_deny(out) and "Issue di Business Central" in out, out)
     put_spec(repo, spec_text(questions="| Q-01 | Dead-letter queue? | Storage | Yes | A-1 |\n"))
     out = script(RUN_GUARD, task_payload(repo, CONDUCTOR, "Run the plan"), repo, extra)
     check("run_guard: complete spec with BC Issue passes", out == "", out)
