@@ -78,6 +78,8 @@ Subagents have no `AskUserQuestion`; the main thread asks for them.
   exclusion cites no recorded answer that says to exclude, or a coverage cell is empty. A spec
   in the old template (no Requirement coverage) is not blocked: it gets a one-time migrate note.
   Several candidate specs with none named, or a check that fails to run, make the hook ask.
+  A spec named without its full path is searched by file name in the whole repository; the hook
+  asks only when nothing, or more than one equal match, is found.
 
 ## Tooling — what this plugin has at runtime
 
