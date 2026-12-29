@@ -115,7 +115,8 @@ Skills under `skills/skill-blazor-*`, `skills/skill-aspnetcore-webapi`, `skills/
 
 ## Hook wiring — one bash process per event
 
-Every hook and the C# LSP launch bash through `cmd /c tools/environment/run-bash.cmd <script>`,
+Every hook and the C# LSP launch bash through `cmd /c call tools/environment/run-bash.cmd <script>` (`call` keeps the quotes: without it nothing
+starts when the plugin folder has a space in its path),
 never a bare `bash`: `cmd /c bash` can resolve `C:\Windows\System32\bash.exe` (the WSL
 launcher) and run the script in the default WSL distro. The wrapper picks Git Bash explicitly.
 
@@ -135,7 +136,7 @@ hook, guards included. So `hooks/hooks.json` has **one bash entry per event**:
   background, then routes by `tool_name`: Read and Bash/PowerShell to the read-guard (Bash/PowerShell
   then also to the merge guard and the wait-guard), Monitor to the wait-guard, Write/Edit to
   conductor-guard, comment-guard, spec-guard `write_check.sh`, then main-thread-guard, Task/Agent
-  to spec-guard `launch_gate.sh`. Other tools: silent, except while this agent's wait is armed.
+  to `agent-route/launch_hook.sh`, spec-guard `launch_gate.sh`, then `issue/run_guard.sh`. Other tools: silent, except while this agent's wait is armed.
   **Guards fix before they deny**: a guard that can correct the call returns `updatedInput` plus
   `additionalContext` and no permission decision; the dispatcher hands the rewritten call to the
   next guard (`tools/hooks/chain.py` merges the answers). The first deny still wins. Guards get
@@ -187,6 +188,17 @@ and stays in English; the voice hook tells the agent to relay it in Italian. Tes
   to paste code into the brief. A single-line `///` doc-comment edit passes (max 3 per session);
   a plain `//` line does not, code carries none. Kill switch `BLZ_MAIN_THREAD_GUARD_DISABLE=1`. Self-test:
   `bash tools/main-thread-guard/test_hook.sh`.
+  The same deny stops a generic agent (`general-purpose`, `claude`); shell writes are not covered.
+- **agent-route** (initialized projects): a launch of a generic agent whose prompt orders a C#/Razor
+  change becomes `blazor-dev:blazor-developer`, same prompt and options; it never denies, and leaves
+  prompts about `.al` files to bc-dev. Kill switch `BLZ_AGENT_ROUTE_DISABLE=1`. Self-test:
+  `python tools/agent-route/agent_route.py --self-test`.
+- **issue run-guard** (initialized projects, `tools/issue/run_guard.sh`): `blazor-conductor` and
+  `blazor-developer` launched by the main thread start only once the session has the user's answer
+  about its Business Central Issue: a number, or `none`. It takes the answer from the brief, the
+  branch's spec (`**BC Issue:**`) or bc-dev's own link; else it denies once and says how to ask.
+  This plugin has no Business Central connection of its own. Kill switch
+  `BLZ_ISSUE_RUN_GUARD_DISABLE=1`. Self-test: `bash tools/issue/test_run_guard.sh`.
 - **comment-guard** (every project, every session, unless bc-dev 11.3.0 or later is enabled: then
   bc-dev's identical guard runs instead): strips the comments a Write/Edit adds, other
   than `///` or `/** */` documentation comments, from `.cs`, `.razor`, `.cshtml`, JS/TS, CSS or
@@ -277,5 +289,5 @@ Constraints when editing any of this:
   no message body reaches a record or an envelope. Do not relax them.
 - **Only .NET workspaces are recorded**, so AL or other sessions on the same machine are not.
 - The scripts are a port of bc-dev's (`Aldc*` events there, `Blz*` here, `ALDC_*` switches
-  there, `BLZ_*` here). The Business Central Issue link exists in `emit.py` but nothing in this
-  plugin calls it yet.
+  there, `BLZ_*` here). The Business Central Issue link of `emit.py` is set by
+  `tools/issue/run_guard.sh`.

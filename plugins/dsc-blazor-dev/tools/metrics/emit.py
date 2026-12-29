@@ -17,7 +17,7 @@ input the guard judged, an integer: the output tokens a deny wasted. On every ev
 must name a known agent (KNOWN_AGENTS: the agents bc-dev and blazor-dev ship, Explore, Plan,
 general-purpose, claude-code-guide, main); any other agent, e.g. a project's own, is `other`. `BlzRead` also takes
 `agent` and `via` (read | shell). Anything else in those keys is dropped.
-    python emit.py BlzIssue issueNo=<entryNo> source=<spec|user|freshdesk|history|branch>
+    python emit.py BlzIssue issueNo=<entryNo|none> source=<spec|user|freshdesk|history|branch|brief|agent>
 
 `BlzIssue` links the SESSION to a DSC Business Central Issue (its entryNo): from then on every
 event of the session - runs, phases, the session total - carries `issueNo` (ident.py), so
@@ -144,7 +144,7 @@ ENUM_VALUES = {"estSource": {"stima-sviluppo", "manual", "none"},
                         "spec-guard", "startup-hint"},
                "decision": {"deny", "ask", "fix", "warn", "allow"},
                "via": {"read", "shell"},
-               "source": {"spec", "user", "freshdesk", "history", "branch"},
+               "source": {"spec", "user", "freshdesk", "history", "branch", "brief", "agent"},
                "gate": {"fixloop", "conflict", "stall", "blocked", "contradiction", "other", "autostop"}}
 RE_TOKEN = re.compile(r"^[A-Za-z0-9_.:-]{1,40}$")
 RE_SLUG = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
@@ -1062,13 +1062,17 @@ def main(argv: list[str]) -> int:
             import ident as _ident
 
             no = props.get("issueNo", "")
-            if no != "0" and not _ident.RE_ISSUE.match(no):
+            if no.lower() == "none":
+                no = "none"
+            if no not in ("0", "none") and not _ident.RE_ISSUE.match(no):
                 return 0  # not an Issue entryNo: nothing linked, nothing sent
             if not _ident.set_issue(session, no):
                 return 0
-            if no == "0":
+            if no in ("0", "none"):
                 props.pop("issueNo", None)
                 props["linked"] = "false"
+                if no == "none":
+                    props["answer"] = "none"
         if event in ("BlzRunStart", "BlzEstimate") and props.get("req"):
             # The spec header knows the Issue and the estimate; the conductor need not pass them.
             import ident as _ident

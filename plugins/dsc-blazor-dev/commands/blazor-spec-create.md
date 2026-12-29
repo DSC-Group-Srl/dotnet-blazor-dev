@@ -37,6 +37,7 @@ Your goal is to produce `requirements/{req_name}/{req_name}.spec.md` — an impl
 **Date**: YYYY-MM-DD
 **Complexity**: [LOW/MEDIUM/HIGH]
 **Branch:** `{branch}`
+**BC Issue:** {number of the Business Central Issue, asked to the user, or none}
 **Source:** {user request / ticket / notes, with link or file}
 
 ## Overview

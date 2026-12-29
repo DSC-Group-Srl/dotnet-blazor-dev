@@ -8,6 +8,7 @@
             "command": "cmd",
             "args": [
               "/c",
+              "call",
               "${CLAUDE_PLUGIN_ROOT}/tools/environment/run-bash.cmd",
               "${CLAUDE_PLUGIN_ROOT}/tools/hooks/sessionstart.sh",
               "SessionStart"
@@ -37,6 +38,7 @@
             "command": "cmd",
             "args": [
               "/c",
+              "call",
               "${CLAUDE_PLUGIN_ROOT}/tools/environment/run-bash.cmd",
               "${CLAUDE_PLUGIN_ROOT}/tools/prompt-reminder/prompt_hook.sh"
             ],
@@ -53,6 +55,7 @@
             "command": "cmd",
             "args": [
               "/c",
+              "call",
               "${CLAUDE_PLUGIN_ROOT}/tools/environment/run-bash.cmd",
               "${CLAUDE_PLUGIN_ROOT}/tools/hooks/pretooluse.sh"
             ],
@@ -70,6 +73,7 @@
             "command": "cmd",
             "args": [
               "/c",
+              "call",
               "${CLAUDE_PLUGIN_ROOT}/tools/environment/run-bash.cmd",
               "${CLAUDE_PLUGIN_ROOT}/tools/wait-guard/posttooluse_hook.sh"
             ],
@@ -85,6 +89,7 @@
             "command": "cmd",
             "args": [
               "/c",
+              "call",
               "${CLAUDE_PLUGIN_ROOT}/tools/environment/run-bash.cmd",
               "${CLAUDE_PLUGIN_ROOT}/tools/spec-guard/answers_hook.sh"
             ],
@@ -101,6 +106,7 @@
             "command": "cmd",
             "args": [
               "/c",
+              "call",
               "${CLAUDE_PLUGIN_ROOT}/tools/environment/run-bash.cmd",
               "${CLAUDE_PLUGIN_ROOT}/tools/metrics/session_end.sh"
             ],
@@ -117,6 +123,7 @@
             "command": "cmd",
             "args": [
               "/c",
+              "call",
               "${CLAUDE_PLUGIN_ROOT}/tools/environment/run-bash.cmd",
               "${CLAUDE_PLUGIN_ROOT}/tools/metrics/capture_subagent.sh"
             ],

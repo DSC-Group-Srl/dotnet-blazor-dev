@@ -37,6 +37,16 @@ case "$out" in *"file .cs/.razor/.cshtml. Delega con Task a blazor-developer"*"n
 out="$(printf '{"session_id":"c","agent_type":"blazor-dev:blazor-developer","tool_name":"Write","tool_input":{"file_path":"/a/Svc.cs"}}' | bash "$H")"
 if [ -z "$out" ]; then echo "ok   subagent passes"; else echo "FAIL subagent passes"; FAIL=1; fi
 
+gen() { printf '{"session_id":"%s","agent_type":"%s","agent_id":"%s","tool_name":"Edit","tool_input":{"file_path":"/a/Svc.cs","old_string":"%s","new_string":"%s"}}' "$@" | bash "$H"; }
+for a in general-purpose claude; do
+  out="$(gen g "$a" a1 "X := 1;" "X := 2;")"
+  case "$out" in *"agente generico"*"blazor-dev:blazor-developer"*) echo "ok   $a is stopped and sent to blazor-dev:blazor-developer" ;; *) echo "FAIL $a edit: ${out:0:200}"; FAIL=1 ;; esac
+done
+out="$(gen g general-purpose a1 "/// tpyo" "/// typo")"
+[ -z "$out" ] && echo "ok   generic agent: text typo passes" || { echo "FAIL generic typo: ${out:0:200}"; FAIL=1; }
+out="$(gen g fork a2 "X := 1;" "X := 2;")"
+[ -z "$out" ] && echo "ok   other agent types pass" || { echo "FAIL other agent types"; FAIL=1; }
+
 cd /; mkdir -p "$P/other"; cd "$P/other"
 out="$(printf '{"session_id":"d","tool_name":"Write","tool_input":{"file_path":"/a/Svc.cs"}}' | bash "$H")"
 if [ -n "$out" ]; then echo "ok   nested folder of an initialized project is guarded"; else echo "FAIL nested folder guarded"; FAIL=1; fi

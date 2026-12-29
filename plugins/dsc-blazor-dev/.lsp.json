@@ -3,6 +3,7 @@
     "command": "cmd",
     "args": [
       "/c",
+      "call",
       "${CLAUDE_PLUGIN_ROOT}/tools/environment/run-bash.cmd",
       "${CLAUDE_PLUGIN_ROOT}/tools/dotnet-cli/csharp-lsp-launch.sh"
     ],

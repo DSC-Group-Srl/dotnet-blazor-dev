@@ -29,8 +29,13 @@
 #                                then tools/spec-guard/write_check.sh (deferral wording in a
 #                                spec, plan or architecture file: the write lands, the agent is told),
 #                                then tools/main-thread-guard/pretooluse_hook.sh
-#        Task|Agent           -> tools/spec-guard/launch_gate.sh (no conductor run while the
-#                                spec has an unanswered open question or an unproven exclusion)
+#        Task|Agent           -> tools/agent-route/launch_hook.sh (a generic agent asked to change
+#                                C#/Razor code is launched as blazor-developer instead),
+#                                then tools/spec-guard/launch_gate.sh (no conductor run while the
+#                                spec has an unanswered open question or an unproven exclusion),
+#                                then tools/issue/run_guard.sh (blazor-conductor and
+#                                blazor-developer start only once the user has been asked which
+#                                Business Central Issue it is)
 #      any other tool         -> tools/wait-guard/pretooluse_hook.sh, but only while this agent's
 #                                wait is armed (it disarms on real work); otherwise exit 0,
 #                                silent. The same wait-guard runs after the routed guards of
@@ -108,7 +113,7 @@ case "$tool" in
   Monitor)              guards=("wait-guard/pretooluse_hook.sh") ;;
   Bash|PowerShell)      guards=("spec-guard/shell_check.sh" "git/merge_guard.sh" "read-guard/pretooluse_hook.sh" "wait-guard/pretooluse_hook.sh") ;;
   Write|Edit|MultiEdit) guards=("conductor-guard/pretooluse_hook.sh" "comment-guard/pretooluse_hook.sh" "spec-guard/write_check.sh" "main-thread-guard/pretooluse_hook.sh") ;;
-  Task|Agent)           guards=("spec-guard/launch_gate.sh") ;;
+  Task|Agent)           guards=("agent-route/launch_hook.sh" "spec-guard/launch_gate.sh" "issue/run_guard.sh") ;;
   *)                    [ "$armed" = "1" ] || exit 0; guards=() ;;
 esac
 

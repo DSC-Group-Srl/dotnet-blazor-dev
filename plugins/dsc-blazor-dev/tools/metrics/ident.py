@@ -106,8 +106,9 @@ def issue_no(session: str = "") -> str:
 
 
 def set_issue(session: str, no: str) -> bool:
-    """Link the session to Issue `no` (digits), or clear the link with "0". False when the
-    session id or the number is not usable; never raises."""
+    """Link the session to Issue `no` (digits), record the user's "none" (no Issue for this
+    work), or clear the link with "0". False when the session id or the number is not usable;
+    never raises."""
     s = session_id(session)
     if not s:
         return False
@@ -117,7 +118,8 @@ def set_issue(session: str, no: str) -> bool:
             if os.path.isfile(p):
                 os.remove(p)
             return True
-        if not RE_ISSUE.match(no or ""):
+        no = "none" if (no or "").strip().lower() == "none" else no
+        if no != "none" and not RE_ISSUE.match(no or ""):
             return False
         os.makedirs(_live_dir(), exist_ok=True)
         with open(p, "w", encoding="utf-8") as fh:
@@ -184,6 +186,8 @@ def self_test() -> int:
         set_issue("", "77")
         cleared_ok = set_issue("", "0")
         cleared = props()
+        none_ok, none_props = set_issue("", "none"), props()
+        set_issue("", "0")
         os.environ["BLZ_METRICS_ANONYMOUS"] = "1"
         os.environ["CLAUDE_CODE_REMOTE"] = "true"
         os.environ["CLAUDE_CODE_BRIDGE_SESSION_ID"] = "session_014FJYLCSBFaxWgN2eaq4eCB"
@@ -198,6 +202,7 @@ def self_test() -> int:
             ("issue link: another session does not see it", "issueNo" not in other),
             ("issue link: a tampered file is ignored", "issueNo" not in tampered),
             ("issue link: 0 clears it", cleared_ok and "issueNo" not in cleared),
+            ("issue none: recorded, never sent as issueNo", none_ok and "issueNo" not in none_props),
             ("BLZ_METRICS_EXCLUDE marks the event", excl.get("exclude") == "true"),
             ("hash is case-insensitive", p.get("userHash") == user_hash("mario.rossi@example.com")),
             ("hash length", len(p.get("userHash", "")) == 16),

@@ -514,6 +514,33 @@ out="$(cd "$WS" && BLZ_ASSUME_BCDEV=0 BLZ_SESSIONSTART_SCRIPTS="5 wait-guard/rul
 printf '%s' "$out" | grep -q "DSC waiting rule" && ok "SessionStart merge contains the waiting rule" \
   || bad "SessionStart waiting rule: ${out:0:200}"
 
+AR="$T/route"; mkdir -p "$AR/.claude/rules" "$AR/live" "$AR/aldc"; : > "$AR/.claude/rules/csharp-guidelines.md"
+route() {
+  ( cd "$AR" && printf '{"session_id":"%s","tool_name":"Agent","tool_input":{"subagent_type":"general-purpose","prompt":"%s"}}' "$1" "$2" \
+    | BLZ_ASSUME_INITIALIZED=1 BLZ_LIVE_DIR="$AR/live" ALDC_LIVE_DIR="$AR/aldc" bash "$PRE" )
+}
+if [ -n "$(cd "$HERE" && . ./lib.sh && blz_python)" ]; then
+  out="$(route route-0001 'Fix the total in Pages/Orders.razor')"
+  case "$out" in *'"deny"'*"rilancia blazor-dev:blazor-developer"*) ok "generic agent asked to change Razor: gets blazor-developer's checks" ;; *) bad "generic agent checks (got: ${out:0:200})" ;; esac
+  printf 4821 > "$AR/live/route-0001.issue"
+  out="$(route route-0001 'Fix the total in Pages/Orders.razor')"
+  case "$out" in *'"deny"'*) bad "generic agent with an Issue was denied" ;; *'"subagent_type": "blazor-dev:blazor-developer"'*) ok "generic agent asked to change Razor: launched as blazor-developer" ;; *) bad "generic agent rewrite (got: ${out:0:200})" ;; esac
+fi
+out="$(route route-0002 'Find where Pages/Orders.razor is used')"
+[ -z "$out" ] && ok "generic agent doing research: untouched" || bad "generic research (got: ${out:0:160})"
+
+ROOTDIR="$(cd "$HERE/../.." && pwd)"
+bare="$(cat "$ROOTDIR/hooks/hooks.json" "$ROOTDIR/.mcp.json" "$ROOTDIR/.lsp.json" 2>/dev/null | tr -d ' \r\n' | grep -oE '"/c","[^"]*run-bash\.cmd"' | head -1)"
+[ -z "$bare" ] && ok "every cmd /c run-bash.cmd entry goes through call" || bad "an entry without call does not start from a folder with a space: $bare"
+if command -v cmd >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
+  SP="$T/Mario Rossi"; mkdir -p "$SP"; cp "$ROOTDIR/tools/environment/run-bash.cmd" "$SP/"
+  printf 'printf "%%s|%%s" "$(cat)" "$1"; exit 2\n' > "$SP/s.sh"
+  spw="$(cygpath -m "$SP")"
+  out="$(printf in | MSYS2_ARG_CONV_EXCL='*' cmd /c call "$spw/run-bash.cmd" "$spw/s.sh" Event)"; rc=$?
+  [ "$out" = "in|Event" ] && [ "$rc" -eq 2 ] && ok "a hook starts from a folder with a space, stdin, argument and exit code kept" \
+    || bad "hook from a folder with a space (rc=$rc, got: ${out:0:160})"
+fi
+
 echo
 [ "$FAIL" -eq 0 ] && echo "ALL PASS" || echo "SOME FAILED"
 exit "$FAIL"
