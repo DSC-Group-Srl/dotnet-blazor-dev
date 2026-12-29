@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Self-test for pretooluse_hook.sh (deny path + fast path guardrails).
 set -u
+export BLZ_METRICS_EXCLUDE=1 BLZ_METRICS_APPINSIGHTS_DISABLE=1
 H="$(cd "$(dirname "$0")" && pwd)/pretooluse_hook.sh"
 export TMPDIR="$(mktemp -d)"
 P="$(mktemp -d)"; mkdir -p "$P/.claude/rules"; : > "$P/.claude/rules/csharp-guidelines.md"; cd "$P"

@@ -2,6 +2,7 @@
 # Self-test for tools/git (branch_policy, cleanup_merged, sync_main_test). Local bare repos
 # only, gh stubbed; exits non-zero on any failure.
 set -u
+export BLZ_METRICS_EXCLUDE=1 BLZ_METRICS_APPINSIGHTS_DISABLE=1
 export BLZ_ASSUME_BCDEV=0   # the hooks stand down when bc-dev is enabled
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOOLS="$(cd "$HERE/.." && pwd)"
