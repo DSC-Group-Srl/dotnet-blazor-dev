@@ -25,19 +25,28 @@ import sys
 DEVELOPER = "blazor-dev:blazor-developer"
 GENERIC = {"", "general-purpose", "claude"}
 
-CHANGE = (
-    r"fix|implement|add|create|modify|change|edit|update|write|rewrite|rename|refactor|remove|delete|"
-    r"replace|move|correct|extend|insert|"
-    r"correggi|correggere|sistema|sistemare|implementa|implementare|aggiungi|aggiungere|crea|creare|"
-    r"modifica|modificare|cambia|cambiare|aggiorna|aggiornare|scrivi|scrivere|riscrivi|riscrivere|"
-    r"rinomina|rinominare|rimuovi|rimuovere|elimina|eliminare|cancella|cancellare|sostituisci|"
-    r"sostituire|sposta|spostare|estendi|estendere|inserisci|inserire"
+CODE_VERBS = (
+    r"fix|implement|refactor|modify|change|edit|rename|correct|extend|"
+    r"correggi|correggere|sistema|sistemare|implementa|implementare|modifica|modificare|cambia|"
+    r"cambiare|rinomina|rinominare|estendi|estendere"
+)
+OPEN_VERBS = (
+    r"add|create|update|write|rewrite|remove|delete|replace|move|insert|"
+    r"aggiungi|aggiungere|crea|creare|aggiorna|aggiornare|scrivi|scrivere|riscrivi|riscrivere|"
+    r"rimuovi|rimuovere|elimina|eliminare|cancella|cancellare|sostituisci|sostituire|sposta|"
+    r"spostare|inserisci|inserire"
 )
 LEAD = (
     r"(?:(?:and|then|please|now|also|you must|you should|you need to|your task is to|your job is to|"
     r"e|ed|poi|ora|quindi|devi|dovresti|per favore|il tuo compito è(?: di)?)\s+)*"
 )
-RE_CHANGE = re.compile(rf"^[\s>*_`#\-•\d.)(]*{LEAD}(?:{CHANGE})\b", re.I)
+RE_ORDER = re.compile(
+    rf"^[\s>*_`#\-•\d.)(]*{LEAD}(?:(?P<code>{CODE_VERBS})|(?:{OPEN_VERBS}))\b(?P<target>.*)", re.I | re.S)
+RE_BESIDE = re.compile(
+    r"\b(?:that|which|who|whose|how|why|where|describing|explaining|listing|about|with|"
+    r"che|cui|come|perché|dove|con|descrivendo|elencando|sull[aeo]?|sui|sugli)\b", re.I)
+RE_BESIDE_OPEN = re.compile(
+    r"\b(?:of|on|for|from|di|del|dell[aeo]?|dei|degli|delle|per|su)\b", re.I)
 RE_CLAUSE = re.compile(r"\n+|(?<=[.;:!?])\s+|,\s+|\s+(?=(?:and|then|e|ed|poi)\s)", re.I)
 RE_SENTENCE = re.compile(r"\n+|(?<=[.;!?])\s+")
 RE_CS = re.compile(
@@ -50,8 +59,16 @@ RE_CS_FILE = re.compile(r"\w\.(?:cs|razor|cshtml)\b", re.I)
 RE_BCDEV = re.compile(r"\w\.al\b", re.I)
 OPENING_SENTENCES = 3
 RE_DOCUMENT = re.compile(
-    r"\b(?:summary|document|documentation|guide|markdown|list of|inventory|changelog|spec|notes?|"
-    r"riassunto|documento|documentazione|guida|elenco|relazione|analisi)\b|\.md\b",
+    r"\b(?:summary|document|documentation|guide|markdown|list|inventory|changelog|spec|notes?|findings|"
+    r"overview|answer|issue|ticket|comment|pull request|e-?mail|message|script|query|spreadsheet|"
+    r"excel|diagram|readme|wiki|workflow|"
+    r"riassunto|documento|documentazione|guida|elenco|relazione|analisi|tabella riassuntiva|"
+    r"risposta|messaggio|commento|foglio|diagramma)\b|\.(?:md|json|ya?ml|csv|xlsx|txt|ps1|py)\b",
+    re.I,
+)
+RE_NOT_CODE = re.compile(
+    r"\b(?:documentation|guide|markdown|changelog|spreadsheet|excel|diagram|readme|wiki|workflow|script|"
+    r"e-?mail|documentazione|guida|foglio|diagramma)\b|\.(?:md|json|ya?ml|csv|xlsx|txt|ps1|py)\b",
     re.I,
 )
 RE_READ_ONLY = re.compile(
@@ -60,10 +77,10 @@ RE_READ_ONLY = re.compile(
     r"\bread[- ]only (?:task|research|review|analysis|investigation|audit|agent|exploration|mode)\b|"
     r"\bin sola lettura\b|"
     r"\b(?:do not|don't|never|must not)\s+(?:(?:edit|modify|change|write|touch|create)[,/ ]*(?:or |and )?)+"
-    r"(?:anything|any (?:files?|code)|files?|code|the code|the repo(?:sitory)?)(?=\s*(?:[.;:!,)]|$))|"
-    r"\bnon\s+(?:devi\s+)?(?:modificare|toccare|scrivere|cambiare)\s+(?:nulla|niente|file|codice|"
-    r"alcun file|nessun file|il codice)(?=\s*(?:[.;:!,)]|$))|"
-    r"\bsenza (?:modificare|toccare)\s+(?:nulla|niente|file|il codice)\b",
+    r"(?:anything|(?:any |the )?(?:\.cs |\.razor |C# |Razor )?(?:files?|code|components?)|the repo(?:sitory)?)(?=\s*(?:[.;:!,)]|$))|"
+    r"\bnon\s+(?:devi\s+)?(?:modificare|toccare|scrivere|cambiare)\s+(?:nulla|niente|"
+    r"(?:alcun |nessun |i |il )?(?:file|codice|componenti)(?: \.cs| \.razor| C#| Razor)?)(?=\s*(?:[.;:!,)]|$))|"
+    r"\bsenza (?:modificare|toccare)\s+(?:nulla|niente|(?:alcun |i |il )?(?:file|codice|componenti)(?: \.cs| \.razor| C#| Razor)?)\b",
     re.I | re.M,
 )
 NOTICE = (
@@ -73,20 +90,37 @@ NOTICE = (
 )
 
 
-def orders_change(sentence: str) -> bool:
-    return any(RE_CHANGE.match(c) and not RE_DOCUMENT.search(c) for c in RE_CLAUSE.split(sentence))
+def changes_code(clause: str) -> bool:
+    """True when the clause orders a change whose own target is C# or Razor code: "add a field to the ..."
+    is one, "create a table of all the ..." and "write a script that reads ..." are not."""
+    order = RE_ORDER.match(clause)
+    if not order:
+        return False
+    target = RE_BESIDE.split(order["target"], maxsplit=1)[0]
+    if not order["code"]:
+        target = RE_BESIDE_OPEN.split(target, maxsplit=1)[0]
+        if RE_DOCUMENT.search(target):
+            return False
+    return bool(RE_CS.search(target))
+
+
+def orders_code_work(clause: str) -> bool:
+    order = RE_ORDER.match(clause)
+    return bool(order and order["code"] and not RE_NOT_CODE.search(order["target"]))
 
 
 def asks_code_change(prompt: str) -> bool:
-    """True when the prompt orders a change of C# or Razor code: a sentence with the order names that code,
-    or one of the opening sentences gives the order and a source file is named further down. A prompt about .al files is left to
-    bc-dev, so two plugins never rewrite the same launch."""
+    """True when the prompt orders a change of C# or Razor code: a clause orders it on that code, or one
+    of the opening sentences gives an order such as "fix" or "implement" and a source file is named
+    further down. A prompt about .al files is left to bc-dev, so two plugins never rewrite the same
+    launch."""
     if RE_READ_ONLY.search(prompt) or RE_BCDEV.search(prompt):
         return False
     sentences = [s for s in RE_SENTENCE.split(prompt) if s.strip()]
-    if any(RE_CS.search(s) and orders_change(s) for s in sentences):
+    if any(changes_code(c) for s in sentences for c in RE_CLAUSE.split(s)):
         return True
-    return bool(RE_CS_FILE.search(prompt)) and any(map(orders_change, sentences[:OPENING_SENTENCES]))
+    opening = [c for s in sentences[:OPENING_SENTENCES] for c in RE_CLAUSE.split(s)]
+    return bool(RE_CS_FILE.search(prompt)) and any(map(orders_code_work, opening))
 
 
 def route(event: dict) -> dict | None:
@@ -113,9 +147,15 @@ def self_test() -> int:
         "Correggi il file Client/Pages/Item.razor",
         "Devi aggiungere un campo alla pagina Blazor degli ordini",
         "Fix OrderService.cs. Do not edit any other file.",
+        "Create a Razor component that shows the total",
+        "Modifica il metodo della classe in OrderService.cs",
         "Implement the export.\nFiles: Server/Controllers/ExportController.cs",
     ]
+    yes += [
+        "Fix GitHub issue #67 in Expense Notes.\nThe error is in Src/Foo.cs",
+    ]
     no = [
+        "Fix the CI workflow.\nIt fails while compiling Src/Foo.cs",
         "Find where OrderService.cs creates the lines",
         "Explain how to fix Orders.razor",
         "Read-only: add up the components in Pages/*.razor",
@@ -123,6 +163,11 @@ def self_test() -> int:
         "Leggi Orders.razor senza modificare niente, poi scrivi un riassunto",
         "Fix the package version in App.csproj",
         "Write a summary of OrderService.cs",
+        "Create a table of all the Razor components that use OrderService",
+        "Create a GitHub issue describing the bug in OrderService.cs",
+        "Investigate the crash in OrderService.cs and write your findings",
+        "Fix OrderService.cs on paper only: do not change any .cs files.",
+        "Non modificare i file .razor. Correggi solo il testo della mail su Orders.razor",
         "Fix Src/Foo.al and its client in Foo.cs",
     ]
     checks = [(f"rewritten: {p[:50]}", asks_code_change(p)) for p in yes]

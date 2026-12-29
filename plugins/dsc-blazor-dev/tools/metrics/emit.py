@@ -207,7 +207,7 @@ def plugin_version() -> str:
 def _git(args: list[str], cwd: str, timeout: int = 20) -> str | None:
     """stdout of a git command, or None when it fails (bad ref, not a repo, no git)."""
     try:
-        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
+        r = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=cwd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1019,6 +1019,17 @@ class _Lock:
         return False
 
 
+def save_last_run(metrics_dir: str, session: str, run: dict) -> None:
+    """The finished run of one session, one file per session: session_end.py joins it onto that
+    session's total (tokens per changed line) and removes it. Written whole or not at all, because
+    another session's end may be reading the folder. It stays on this machine."""
+    p = os.path.join(metrics_dir, f"last-run-{session}.json")
+    tmp = f"{p}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(run, fh)
+    os.replace(tmp, p)
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] == "--self-test":
         return self_test() if argv else 0
@@ -1133,10 +1144,9 @@ def main(argv: list[str]) -> int:
         if event != "BlzAlive":  # heartbeats are for the live view, not the history file
             with open(out, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, sort_keys=True) + "\n")
-        if event == "BlzRun":
-            # session_end.py joins this onto the session total: tokens per changed AL line.
-            with open(os.path.join(os.path.dirname(out), "last-run.json"), "w", encoding="utf-8") as fh:
-                json.dump({"ts": rec["ts"], "measurements": meas, "props": props}, fh)
+        if event == "BlzRun" and full_session:
+            save_last_run(os.path.dirname(out), full_session,
+                          {"ts": rec["ts"], "session": full_session, "measurements": meas, "props": props})
         import appinsights
 
         appinsights.send_event(event, props, meas, ts=rec["ts"],

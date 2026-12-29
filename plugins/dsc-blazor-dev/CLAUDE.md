@@ -274,7 +274,7 @@ guards). Every guard decision is a `BlzHook` event (`hook`, `decision`, `rule`, 
 `inputChars`) via `tools/metrics/hook_event.sh` / `.py`. Every metrics script finds Python through
 `blz_python` (`tools/hooks/lib.sh`): the first `python` on PATH can be the Microsoft Store stub,
 which silently lost SubagentStop, SessionEnd and heartbeat data until 2.11. A heartbeat reports the plugin
-version per machine. `/blazor-dev:blazor-metrics` prints the local report.
+version per machine; a send that fails is tried again after 60 minutes. `/blazor-dev:blazor-metrics` prints the local report.
 
 Everything goes through `tools/metrics/appinsights.py`. **This source repository is public, so
 the connection string is not in it**: `tools/metrics/appinsights.connection` is git-ignored here

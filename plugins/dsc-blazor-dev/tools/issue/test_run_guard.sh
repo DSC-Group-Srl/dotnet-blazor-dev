@@ -26,6 +26,9 @@ verdict "conductor without an Issue: asked" DENY "$(run sess-0001 blazor-conduct
 verdict "none only in the brief: asked" DENY "$(run sess-0001 $DEV 'BC Issue: none')"
 verdict "number in the brief: starts" PASS "$(run sess-0002 $DEV 'Fix it. BC Issue: 4821')"
 holds "number in the brief: recorded" sess-0002 4821
+out="$(run sess-0002 $DEV 'Second task. BC Issue: 77')"
+case "$out" in *'"deny"'*) echo "FAIL second Issue denied"; FAIL=1 ;; *"dalla Issue 4821 alla Issue 77"*) echo "ok   a second Issue in the brief: starts and says so" ;; *) echo "FAIL second Issue: ${out:0:160}"; FAIL=1 ;; esac
+holds "a second Issue in the brief: linked" sess-0002 77
 verdict "asked once per session" PASS "$(run sess-0002 $DEV 'Another fix')"
 ( cd "$T/p" && python "$(dirname "$H")/../metrics/emit.py" BlzIssue issueNo=none source=user --session sess-0003 ) >/dev/null 2>&1
 verdict "recorded none: starts" PASS "$(run sess-0003 $DEV 'Fix it')"

@@ -55,7 +55,7 @@ def email() -> str:
     if not e:
         try:
             e = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True,
-                               timeout=3).stdout.strip()
+                               encoding="utf-8", errors="replace", timeout=3).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             e = ""
     e = e.lower() if "@" in e else ""

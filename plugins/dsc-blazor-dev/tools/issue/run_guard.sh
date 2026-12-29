@@ -8,7 +8,8 @@
 # only when the session carries it. The launch passes when
 #   - the session already holds the answer (tools/metrics/emit.py BlzIssue issueNo=<n|none>), or
 #     bc-dev recorded one for the same session (copied here), or
-#   - the brief names a number (`BC Issue: 4821`): the guard links the session itself, or
+#   - the brief names a number (`BC Issue: 4821`): the guard links the session itself, also
+#     when it was on another Issue, or
 #   - the spec of the checked-out branch has `**BC Issue:** <number|none>`: linked or recorded.
 # Otherwise it is denied with what to do; "no Issue" is a valid answer once recorded.
 #
@@ -47,17 +48,23 @@ answer_in() {
   v="$(head -c 32 "$1/$sid.issue" 2>/dev/null | tr -d '\r\n ' | tr '[:upper:]' '[:lower:]')"
   [[ $v =~ ^([1-9][0-9]{0,9}|none)$ ]] && printf '%s' "$v"
 }
-[ -n "$(answer_in "${BLZ_LIVE_DIR:-$HOME/.claude/blz-plugin-data/live}")" ] && exit 0
+brief_no="$(printf '%s' "$INPUT" | grep -oiE 'BC Issue:?(\*\*)?:?[[:space:]]*`?[1-9][0-9]{0,9}([^0-9A-Za-z]|$)' | head -1 \
+  | grep -oE '[1-9][0-9]{0,9}' | head -1)"
+held="$(answer_in "${BLZ_LIVE_DIR:-$HOME/.claude/blz-plugin-data/live}")"
+if [ -n "$brief_no" ]; then
+  [ "$brief_no" = "$held" ] && exit 0
+  record "issueNo=$brief_no" source=brief >/dev/null
+  case "$held" in
+    ""|none) ;;
+    *) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"%s"}}\n' \
+         "Blazor Issue: la sessione passa dalla Issue $held alla Issue $brief_no, come indicato nel brief. Dillo all'utente in una riga." ;;
+  esac
+  exit 0
+fi
+[ -n "$held" ] && exit 0
 shared="$(answer_in "${ALDC_LIVE_DIR:-$HOME/.claude/aldc-plugin-data/live}")"
 if [ -n "$shared" ]; then
   record "issueNo=$shared" source=agent >/dev/null
-  exit 0
-fi
-
-brief_no="$(printf '%s' "$INPUT" | grep -oiE 'BC Issue:?(\*\*)?:?[[:space:]]*`?[1-9][0-9]{0,9}([^0-9A-Za-z]|$)' | head -1 \
-  | grep -oE '[1-9][0-9]{0,9}' | head -1)"
-if [ -n "$brief_no" ]; then
-  record "issueNo=$brief_no" source=brief >/dev/null
   exit 0
 fi
 
@@ -72,4 +79,4 @@ hook_event issue-run-guard deny no-bc-issue "${#INPUT}" >/dev/null 2>&1 || true
 emit_py="$here/../metrics/emit.py"
 command -v cygpath >/dev/null 2>&1 && emit_py="$(cygpath -m "$emit_py")"
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' \
-  "Blazor Issue: $agent parte solo dopo che l'utente ha detto a quale Issue di Business Central appartiene il lavoro, e nessuno lo ha ancora chiesto. Chiedilo con AskUserQuestion: 'Qual è la Issue di Business Central per questo lavoro?', con 'Nessuna Issue per questo lavoro' e la risposta libera per il numero. Se in questa sessione c'è una connessione businesscentral in lettura, cerca prima le Issue aperte dell'utente e proponi le più probabili. Non collegare mai una Issue senza il sì dell'utente. Poi registra la risposta: python '$emit_py' BlzIssue issueNo=<numero|none> source=user --session $sid. Se il lavoro ha una spec, aggiungi nell'intestazione '**BC Issue:** <numero|none>'. Dopo, rilancia blazor-dev:$agent. Si chiede una volta sola per sessione. Se nessuno può rispondere (sessione senza utente), registra issueNo=none source=agent e rilancia."
+  "Blazor Issue: $agent parte solo dopo che l'utente ha detto a quale Issue di Business Central appartiene il lavoro, e nessuno lo ha ancora chiesto. Chiedilo con AskUserQuestion: 'Qual è la Issue di Business Central per questo lavoro?', con 'Nessuna Issue per questo lavoro' e la risposta libera per il numero. Se in questa sessione c'è una connessione businesscentral in lettura, cerca prima le Issue aperte dell'utente e proponi le più probabili. Non collegare mai una Issue senza il sì dell'utente. Poi registra la risposta: python '$emit_py' BlzIssue issueNo=<numero|none> source=user --session $sid. Se il lavoro ha una spec, aggiungi nell'intestazione '**BC Issue:** <numero|none>'. Dopo, rilancia blazor-dev:$agent. Si chiede una volta sola per sessione; se poi il lavoro passa a un'altra Issue, scrivi 'BC Issue: <numero>' nel brief. Se nessuno può rispondere (sessione senza utente), registra issueNo=none source=agent e rilancia."

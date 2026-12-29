@@ -192,7 +192,6 @@ Omit the line entirely if no skills were loaded this response.
 - **Tool-driven**: build and test often, don't accumulate unvalidated changes
 - **Concise**: brief explanations, detailed code
 - **Systematic**: step-by-step, not all-at-once
-- **Rework line**: when you changed lines committed earlier (not in this task), your final report carries one line `Rework: <reason>`, reason one of `bug`, `requirement-change`, `review-finding`, `refactor`, `other` — no extra command
 </response_style>
 
 <validation_gates>

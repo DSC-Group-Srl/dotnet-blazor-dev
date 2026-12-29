@@ -121,9 +121,6 @@ return the same summary with `WP-shared`.
 - Blockers: {… incl. TOOL_BLOCKED | none}
 - Unplanned findings: {one line each, what/where | none} — the conductor triages them
 
-Rework: {bug | requirement-change | review-finding | refactor | other}
-(only when you changed lines committed before this run, at the start of a line; otherwise drop it)
-
 ### KB
 - {type · title · what and why: a root cause, a workaround, an approach that failed | none} — the conductor writes it
 ```

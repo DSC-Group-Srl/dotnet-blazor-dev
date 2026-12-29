@@ -405,11 +405,8 @@ def main() -> int:
         except OSError:
             pass
 
-    try:
-        payload = json.loads(sys.stdin.read() or "{}")
-    except (ValueError, OSError):
-        return 0
-    if not isinstance(payload, dict):
+    payload = usage_mod.read_payload()
+    if not payload:
         return 0
     if args.pending_tasks:
         print(usage_mod.pending_tasks(transcript_path(payload)))
@@ -440,6 +437,42 @@ def main() -> int:
     appinsights_lane(rec, log)
     endpoint_lane(rec, log)
     return 0
+
+
+def _self_test_stdin() -> list[tuple[str, bool]]:
+    """The payload is UTF-8 whatever the PC code page is: symbols in the report, accents in the
+    project and transcript paths."""
+    import shutil
+    import tempfile
+
+    home = tempfile.mkdtemp()
+    try:
+        cwd = usage_mod.accented_project(home)
+        subs = os.path.join(cwd, "sess", "subagents")
+        os.makedirs(subs)
+        with open(os.path.join(subs, "agent-abc.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "assistant", "requestId": "r", "timestamp": "2026-01-01T00:00:00Z",
+                                 "message": {"model": "claude-haiku-4-5",
+                                             "usage": {"input_tokens": 3, "output_tokens": 4}}}) + "\n")
+        out = os.path.join(home, "out", "m.jsonl")
+        usage_mod.run_script("parse_subagent.py", ["--out", out], {
+            "agent_type": "blazor-dev:blazor-implement-subagent", "agent_id": "abc", "session_id": "sess-utf8-0001",
+            "cwd": cwd, "transcript_path": os.path.join(cwd, "sess.jsonl"),
+            "last_assistant_message": "## Phase 2 Implementation Summary\n\U0001f4d0 instr \u2713 "
+                                      "\u00b7 \U0001f4da bcq 4/5 applied \u00b7 \U0001f9e0 none\n"}, home)
+        try:
+            with open(out, encoding="utf-8") as fh:
+                rec = json.loads(fh.readline() or "{}")
+        except OSError:
+            rec = {}
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    return [
+        ("UTF-8 payload on a cp1252 PC: record written, project found",
+         rec.get("project") == "Contabilita" and bool(rec.get("projectHash"))),
+        ("UTF-8 payload on a cp1252 PC: transcript found, phase read",
+         ((rec.get("usage") or {}).get("tokens") or {}).get("output") == 4 and rec.get("phase") == 2),
+    ]
 
 
 def _self_test_stops() -> list[tuple[str, bool]]:
@@ -580,7 +613,7 @@ def self_test() -> int:
     checks.append(("noise record dropped",
                    build_record({"agent_type": "blazor-audit", "last_assistant_message": "hello"}) is None))
 
-    checks += _self_test_stops()
+    checks += _self_test_stops() + _self_test_stdin()
     for name, passed in checks:
         print(f"  {'PASS' if passed else 'FAIL'}  {name}")
         ok = ok and bool(passed)
