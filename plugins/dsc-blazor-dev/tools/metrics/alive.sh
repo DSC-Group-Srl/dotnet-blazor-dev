@@ -24,7 +24,7 @@ INPUT="$(cat 2>/dev/null || true)"
 session=$(printf '%s' "$INPUT" | grep -o '"session_id"[[:space:]]*:[[:space:]]*"[A-Za-z0-9_-]*"' | head -1 | sed -E 's/.*"([A-Za-z0-9_-]+)"$/\1/')
 [ -z "$session" ] && exit 0
 
-live_dir="${BLZ_LIVE_DIR:-${HOME:-${USERPROFILE:-.}}/.claude/blz-plugin-data/live}"
+live_dir="${BLZ_LIVE_DIR:-${USERPROFILE:-${HOME:-.}}/.claude/blz-plugin-data/live}"
 stamp="$live_dir/.alive-$session"
 interval="${BLZ_ALIVE_INTERVAL_S:-120}"
 now=$(date +%s 2>/dev/null || echo 0)
